@@ -31,6 +31,27 @@ else()
   FetchContent_MakeAvailable(GoogleTest)
 endif()
 include(GoogleTest)
+include(CheckCXXSourceCompiles)
+
+unset(DISPENSO_HAS_COROUTINES CACHE)
+set(_dispenso_saved_cxx_standard "${CMAKE_CXX_STANDARD}")
+set(CMAKE_CXX_STANDARD 20)
+check_cxx_source_compiles("
+#include <coroutine>
+struct ProbeTask {
+  struct promise_type {
+    ProbeTask get_return_object() { return {}; }
+    std::suspend_never initial_suspend() noexcept { return {}; }
+    std::suspend_never final_suspend() noexcept { return {}; }
+    void return_void() {}
+    void unhandled_exception() {}
+  };
+};
+ProbeTask probe() { co_return; }
+int main() { probe(); }
+" DISPENSO_HAS_COROUTINES)
+set(CMAKE_CXX_STANDARD "${_dispenso_saved_cxx_standard}")
+unset(_dispenso_saved_cxx_standard)
 
 macro(package_add_test TEST_NAME LABEL TEST_FILE)
     add_executable(${TEST_NAME} ${TEST_FILE})
@@ -58,6 +79,10 @@ endmacro()
 
 file(GLOB TEST_FILES CONFIGURE_DEPENDS "*test.cpp")
 
+# Register separately below. The no-exceptions source scan cannot see that
+# coroutine_test guards all throwing code with __cpp_exceptions.
+list(REMOVE_ITEM TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/coroutine_test.cpp)
+
 # shared_pool_test checks that two separate shared libraries see the same globalThreadPool(),
 # which only holds when dispenso itself is a shared library; dlopen_test must not link dispenso.
 # Both are registered below.
@@ -75,7 +100,6 @@ LIST(REMOVE_ITEM TEST_FILES
 
 # Builds without exceptions (-fno-exceptions, or MSVC without /EHsc) skip the test files that
 # throw or catch; the rest must build and pass, since the library supports such builds.
-include(CheckCXXSourceCompiles)
 check_cxx_source_compiles("int main() { try { throw 1; } catch (...) {} return 0; }"
   DISPENSO_TESTS_HAVE_EXCEPTIONS)
 if(NOT DISPENSO_TESTS_HAVE_EXCEPTIONS)
@@ -98,6 +122,13 @@ foreach(TEST_FILE ${TEST_FILES})
   get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
   package_add_test(${TEST_NAME} unittest ${TEST_FILE})
 endforeach()
+
+if(DISPENSO_HAS_COROUTINES)
+  package_add_test(coroutine_test unittest ${CMAKE_CURRENT_SOURCE_DIR}/coroutine_test.cpp)
+  target_compile_features(coroutine_test PRIVATE cxx_std_20)
+else()
+  message(STATUS "C++20 coroutines unavailable; skipping coroutine_test")
+endif()
 
 if(DISPENSO_SHARED_LIB)
   # forward_shared_pool.cpp is compiled twice, each copy exporting globalThreadPool()'s address
