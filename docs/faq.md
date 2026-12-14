@@ -106,6 +106,19 @@ from thread starvation. Blocking a task on other pool work by other means (a spi
 latch, a condition variable) is not, and neither are the classic cyclic waits. See
 @ref blocking_and_deadlock "Blocking, Waiting, and Deadlock" for the cases and how to avoid them.
 
+## Can I call dispenso from an audio callback or another real-time thread?
+
+No. Scheduling work may allocate memory and take locks that a lower-priority thread can hold, and
+waits may put the calling thread to sleep until a pool thread finishes, so a call from inside an
+audio callback (or any thread with a hard deadline) can miss its deadline. Hand work to dispenso
+from a thread without such a deadline, and pass requests and results between it and the real-time
+thread through fixed-capacity, lock-free queues, such as dispenso's `SPSCRingBuffer` (one producer
+and one consumer, wait-free) or `MpmcRingBuffer`. Their `try_push` and `try_pop` never allocate or
+block, so the real-time thread can call them, provided moving the element type does not allocate
+either; when a buffer is full or empty they return false at once, so decide what the real-time side
+does then (skip the item, or try again on its next callback). A pool suited to real-time use is on
+the roadmap.
+
 ## How do I migrate from OpenMP / TBB?
 
 - **[Migrating from TBB](migrating_from_tbb.md)** — API mappings, thread pool differences, common porting patterns
