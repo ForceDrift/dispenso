@@ -435,7 +435,7 @@ bool ThreadPool::tryForkJoin(
   }
   const size_t rings = static_cast<size_t>(ws->numThreads());
   int32_t wakeCount = static_cast<int32_t>(std::min(numOwners, rings));
-  bool cascade = enableEpochWaiter_.load(std::memory_order_acquire) && ws->totalSleeping() > 0;
+  bool cascade = ws->totalSleeping() > 0;
   if (js.cascade.load(std::memory_order_relaxed) != cascade) {
     js.cascade.store(cascade, std::memory_order_release);
   }
@@ -472,7 +472,7 @@ bool ThreadPool::tryForkJoin(
       ws->waiterFor(g * ws->groupSize()).bump();
     }
     ws->cascadeWake(0);
-  } else if (enableEpochWaiter_.load(std::memory_order_relaxed)) {
+  } else {
     // Nobody was asleep when we looked, but a worker may have been about to park, having last
     // looked at this slot's gen before we stored it. Pairs with the fence after a worker's
     // enterSleep:

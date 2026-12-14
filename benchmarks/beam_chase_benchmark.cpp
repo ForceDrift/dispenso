@@ -8,19 +8,18 @@
 // beam-chasing renderer (ray tracers for VR and low-latency displays) does. Each band is released
 // a fixed lead before the beam reaches it and must be finished by then; between bands, and longer
 // in the vertical blank, the workers have nothing to do. So every band starts with idle workers,
-// and what decides a miss is how fast idle workers get back to work: the case that poll mode
-// (signaling wake off, a 0 us sleep, so idle threads spin and never sleep) was made for.
+// and what decides a miss is how fast idle workers get back to work: the case IdleMode::kSpin
+// (threads that never sleep) is for.
 //
 // The work is the Mandelbrot kernel (mandelbrot_common.h) over the full set, so bands differ in
 // cost and chunks within a band differ a lot. The image size is calibrated per thread count so
 // the heaviest band, rendered back to back by threads that never sleep, takes kLoad of a band's
 // budget: each thread count is equally hard, and a miss means waking, not too little hardware.
 //
-// Variants: dispenso's default wake mode, poll mode with a 0 us sleep (full spin) and with
-// 200 us, and TBB. Counters: the share of bands and of frames that missed, band latency
-// percentiles (release to finish, in us; the budget is budget_us, and hot_us is the heaviest
-// band rendered hot), and process CPU as cores busy,
-// since spinning buys latency with CPU.
+// Variants: dispenso's IdleMode::kSleep (the default) and IdleMode::kSpin, and TBB. Counters:
+// the share of bands and of frames that missed, band latency percentiles (release to finish, in
+// us; the budget is budget_us, and hot_us is the heaviest band rendered hot), and process CPU as
+// cores busy, since spinning buys latency with CPU.
 
 #include <algorithm>
 #include <chrono>
@@ -57,7 +56,7 @@ constexpr double kMeasuredSeconds = 10.0;
 constexpr int kMinDim = 16;
 constexpr int kMaxDim = 8192;
 
-enum class Mode { kWake, kSpin, kPoll200, kTbb };
+enum class Mode { kWake, kSpin, kTbb };
 
 const Viewport& viewport() {
   static const Viewport vp = viewportFor(Region::kFullSet);
@@ -138,7 +137,7 @@ Calibration calibrate(int threads, int hz) {
     }
   }
   dispenso::ThreadPool pool(static_cast<size_t>(threads - 1));
-  pool.setSignalingWake(false, std::chrono::microseconds(0));
+  pool.setIdleMode(dispenso::IdleMode::kSpin);
   const double target = kLoad * seconds(bandInterval(hz));
   Calibration result{kMinDim, 1e6 * hotHeaviestBandSeconds(pool, kMinDim)};
   for (int dim = kMinDim + 1; dim <= kMaxDim; dim = std::max(dim + 1, dim * 26 / 25)) {
@@ -193,9 +192,7 @@ void BM_beam(benchmark::State& state) {
     // The calling thread renders too, so the pool has one thread fewer.
     pool = std::make_unique<dispenso::ThreadPool>(static_cast<size_t>(threads - 1));
     if (mode == Mode::kSpin) {
-      pool->setSignalingWake(false, std::chrono::microseconds(0));
-    } else if (mode == Mode::kPoll200) {
-      pool->setSignalingWake(false, std::chrono::microseconds(200));
+      pool->setIdleMode(dispenso::IdleMode::kSpin);
     }
   }
 
@@ -303,7 +300,6 @@ void beamArguments(benchmark::internal::Benchmark* b) {
 
 BENCHMARK_TEMPLATE(BM_beam, Mode::kWake)->Apply(beamArguments)->Iterations(1)->UseRealTime();
 BENCHMARK_TEMPLATE(BM_beam, Mode::kSpin)->Apply(beamArguments)->Iterations(1)->UseRealTime();
-BENCHMARK_TEMPLATE(BM_beam, Mode::kPoll200)->Apply(beamArguments)->Iterations(1)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)
 BENCHMARK_TEMPLATE(BM_beam, Mode::kTbb)->Apply(beamArguments)->Iterations(1)->UseRealTime();
 #endif

@@ -102,11 +102,21 @@ void ThreadPool::PerThreadData::stop() {
 uint32_t ThreadPool::waitOnThread(int32_t threadIdx, uint32_t currentEpoch) {
   auto* ws = detail::consumeLoad(wakeState_);
   assert(ws && "wakeState_ null — threads must not outlive their PoolWakeState");
-  if (sleepLengthUs_ > 0) {
-    return ws->waiterFor(threadIdx).waitFor(
-        currentEpoch, sleepLengthUs_.load(std::memory_order_acquire));
-  } else {
-    return ws->waiterFor(threadIdx).current();
+  return ws->waiterFor(threadIdx).waitFor(
+      currentEpoch, wakeBackstopUs_.load(std::memory_order_relaxed));
+}
+
+void ThreadPool::setIdleMode(IdleMode mode) {
+  if (idleMode_.exchange(mode, std::memory_order_seq_cst) == mode || mode != IdleMode::kSpin) {
+    return; // spinning threads see kSleep at their next idle check, and sleep then
+  }
+  // Wake the sleepers so they spin. A thread about to sleep that read kSleep before the exchange
+  // waits on an epoch it sampled earlier, which this bumps, so it does not sleep through it. The
+  // lock keeps resize from swapping the wake state meanwhile; one retired by an earlier resize has
+  // no threads left to wake.
+  std::lock_guard<std::mutex> lk(threadsMutex_);
+  if (auto* ws = detail::consumeLoad(wakeState_)) {
+    ws->wakeAll();
   }
 }
 
@@ -146,21 +156,12 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
   for (size_t i = 0; i < adjustedN; ++i) {
     threads_.emplace_back();
     int32_t ringIdx = static_cast<int32_t>(i);
-    if (enableEpochWaiter_) {
-      threads_.back().setThread(
-          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
-            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
-            readTopologyOnFirstThread(ringIdx);
-            threadLoopWake(back, ringIdx);
-          }));
-    } else {
-      threads_.back().setThread(
-          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
-            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
-            readTopologyOnFirstThread(ringIdx);
-            threadLoopPoll(back, ringIdx);
-          }));
-    }
+    threads_.back().setThread(
+        std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = adjustedN]() {
+          bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+          readTopologyOnFirstThread(ringIdx);
+          threadLoop(back, ringIdx);
+        }));
   }
 
   // Wait for the first thread to finish reading the topology (adaptTopology() blocks until it has),
@@ -237,7 +238,7 @@ void ThreadPool::chainWake() {
   // Wake chain after the Go runtime scheduler's spinning threads (runtime/proc.go, "Worker thread
   // parking/unparking"; see scheduling_references.md).
   auto* ws = detail::consumeLoad(wakeState_);
-  if (!enableEpochWaiter_.load(std::memory_order_relaxed) || !ws) {
+  if (!ws) {
     return;
   }
   int32_t sleeping = ws->totalSleeping();
@@ -264,8 +265,7 @@ void ThreadPool::markIdle(bool& isWorking) {
   }
 }
 
-template <bool kUseWakeSleep>
-void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
+void ThreadPool::threadLoop(PerThreadData& data, int32_t ringIndex) {
   moodycamel::ConsumerToken ctoken(work_);
   moodycamel::ProducerToken ptoken(work_);
 
@@ -358,50 +358,63 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
         fjWarmUntil = 0;
       }
       markIdle(isWorking);
-      if (kUseWakeSleep) {
-        ws->enterSleep(ringIndex);
-        if (!data.running()) {
-          ws->exitSleep(ringIndex);
-          break;
+      if (idleMode_.load(std::memory_order_relaxed) == IdleMode::kSpin) {
+        // Never sleep: start the spin over, as a sleep that returns at once would, with two
+        // things a sleeping pool gets from its last searcher on the way to sleep:
+        //  - The queue hint can read false over a queued task (see centralQueueNonEmpty_), and
+        //    only a look at the queue itself sets it again; with nobody going to sleep, every
+        //    spinning thread looks once per spin. Only seeing the task eventually matters here,
+        //    so no fence is needed.
+        //  - Past the lean phase only some threads poll the central queue (see
+        //    kQueueCheckInterval), fine while the rest soon sleep and are woken; spinning
+        //    threads count as searching, so producers wake nobody for them, and every thread
+        //    must come back to the lean phase.
+        if (work_.size_approx() != 0) {
+          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
         }
-        // A fork-join producer bumps sleepers' epochs only if it sees them asleep after it
-        // publishes the job (see tryForkJoin). Pairs with its fence there: either it sees our
-        // sleep bit, or we see its job here and do not park through it.
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        bool jobAppeared = false;
-        for (size_t k = 0; k < kJobEntries; ++k) {
-          jobAppeared |= fjs.jobs[k].gen.load(std::memory_order_relaxed) != fjSeen[k];
+        failCount = 0;
+        continue;
+      }
+      ws->enterSleep(ringIndex);
+      if (!data.running()) {
+        ws->exitSleep(ringIndex);
+        break;
+      }
+      // A fork-join producer bumps sleepers' epochs only if it sees them asleep after it
+      // publishes the job (see tryForkJoin). Pairs with its fence there: either it sees our
+      // sleep bit, or we see its job here and do not park through it.
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      bool jobAppeared = false;
+      for (size_t k = 0; k < kJobEntries; ++k) {
+        jobAppeared |= fjs.jobs[k].gen.load(std::memory_order_relaxed) != fjSeen[k];
+      }
+      // Likewise for queued tasks, after the Go scheduler's rule: the last thread to stop
+      // searching looks at the queue once more after it stops counting as searching. A producer
+      // that saw threads searching may have woken nobody, and the queue hint may have been
+      // cleared over its task; it fences after its enqueue (setQueueHint) before reading the
+      // sleep counts, and we fence before looking, so either it sees us asleep or we see its task
+      // here. Its fence is the light side of an asymmetric pair and ours the heavy one (a
+      // membarrier where the OS has one), so only this path, once per idle spell, pays. While
+      // others still search, the last of them looks (size_approx reads every producer's queue,
+      // too costly for every thread that parks).
+      bool queued = false;
+      if (searchingThreads(*ws, ws->totalSleeping()) <= 0) {
+        // Pairs with producers' light enqueue fence: either they see our sleep bit or we see
+        // their task.
+        enqueueFence_.heavy();
+        if (work_.size_approx() != 0) {
+          centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
+          queued = true;
         }
-        // Likewise for queued tasks, after the Go scheduler's rule: the last thread to stop
-        // searching looks at the queue once more after it stops counting as searching. A producer
-        // that saw threads searching may have woken nobody, and the queue hint may have been
-        // cleared over its task; it fences after its enqueue (setQueueHint) before reading the
-        // sleep counts, and we fence before looking, so either it sees us asleep or we see its task
-        // here. Its fence is the light side of an asymmetric pair and ours the heavy one (a
-        // membarrier where the OS has one), so only this path, once per idle spell, pays. While
-        // others still search, the last of them looks (size_approx reads every producer's queue,
-        // too costly for every thread that parks).
-        bool queued = false;
-        if (searchingThreads(*ws, ws->totalSleeping()) <= 0) {
-          // Pairs with producers' light enqueue fence: either they see our sleep bit or we see
-          // their task.
-          enqueueFence_.heavy();
-          if (work_.size_approx() != 0) {
-            centralQueueNonEmpty_.store(true, std::memory_order_relaxed);
-            queued = true;
-          }
-        }
-        if (jobAppeared || queued) {
-          ws->exitSleep(ringIndex);
-          failCount = 0;
-          continue;
-        }
+      }
+      if (jobAppeared || queued) {
+        ws->exitSleep(ringIndex);
+        failCount = 0;
+        continue;
       }
       const uint32_t preWaitEpoch = epoch;
       epoch = waitOnThread(ringIndex, epoch);
-      if (kUseWakeSleep) {
-        ws->exitSleep(ringIndex);
-      }
+      ws->exitSleep(ringIndex);
       // A backstop: the check before sleeping keeps queued work from waiting for
       // a timeout, but a timeout wake costs little to check, and an unchanged
       // epoch means no producer signalled us.
@@ -418,10 +431,6 @@ void ThreadPool::threadLoopImpl(PerThreadData& data, int32_t ringIndex) {
 
   markIdle(isWorking);
 }
-
-// Explicit instantiations so the linker finds them.
-template void ThreadPool::threadLoopImpl<true>(PerThreadData&, int32_t);
-template void ThreadPool::threadLoopImpl<false>(PerThreadData&, int32_t);
 
 ThreadPool::~ThreadPool() {
 #if defined DISPENSO_DEBUG

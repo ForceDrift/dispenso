@@ -195,22 +195,22 @@ TEST(ThreadPool, ResizeMoreConcurrent) {
   }
 }
 
-TEST(ThreadPool, SetSignalingWakeConcurrent) {
-  using namespace std::chrono_literals;
+// Switching the idle mode back and forth while work is scheduled loses no work.
+TEST(ThreadPool, SetIdleModeConcurrent) {
   constexpr int kWorkItems = 1000000;
   std::vector<int64_t> outputs(kWorkItems, 0);
   {
     dispenso::ThreadPool pool(10);
 
     std::thread resetter0([&pool]() {
-      for (int i = 0; i < 100; ++i) {
-        pool.setSignalingWake(true, 1000us);
+      for (int i = 0; i < 1000; ++i) {
+        pool.setIdleMode(dispenso::IdleMode::kSpin);
       }
     });
 
     std::thread resetter1([&pool]() {
-      for (int i = 0; i < 100; ++i) {
-        pool.setSignalingWake(false, 400us);
+      for (int i = 0; i < 1000; ++i) {
+        pool.setIdleMode(dispenso::IdleMode::kSleep);
       }
     });
 
@@ -336,45 +336,7 @@ TEST_P(ThreadPoolTest, CrossPoolTest) {
   }
 }
 
-TEST(ThreadPool, SetSignalingWakeConcurrentZeroLatency) {
-  using namespace std::chrono_literals;
-  constexpr int kWorkItems = 1000000;
-  std::vector<int64_t> outputs(kWorkItems, 0);
-  {
-    dispenso::ThreadPool pool(10);
-
-    std::thread resetter0([&pool]() {
-      for (int i = 0; i < 100; ++i) {
-        pool.setSignalingWake(true, 0us);
-      }
-    });
-
-    std::thread resetter1([&pool]() {
-      for (int i = 0; i < 100; ++i) {
-        pool.setSignalingWake(false, 400us);
-      }
-    });
-
-    int64_t i = 0;
-    for (int64_t& o : outputs) {
-      pool.schedule([i, &o]() { o = i * i; });
-      ++i;
-    }
-    resetter0.join();
-    resetter1.join();
-
-    EXPECT_EQ(static_cast<int>(pool.numThreads()), 10);
-  }
-
-  int64_t i = 0;
-  for (int64_t o : outputs) {
-    EXPECT_EQ(o, i * i);
-    ++i;
-  }
-}
-
-TEST_P(ThreadPoolTest, SimpleWorkZeroLatencyPoll) {
-  using namespace std::chrono_literals;
+TEST_P(ThreadPoolTest, SimpleWorkEachIdleMode) {
   constexpr int kWorkItems = 10000;
   std::vector<int> outputs(kWorkItems, 0);
 
@@ -382,7 +344,7 @@ TEST_P(ThreadPoolTest, SimpleWorkZeroLatencyPoll) {
 
   {
     initPool(10);
-    pool_->setSignalingWake(true, 0us);
+    pool_->setIdleMode(dispenso::IdleMode::kSleep);
 
     i = 0;
     for (int& o : outputs) {
@@ -398,11 +360,11 @@ TEST_P(ThreadPoolTest, SimpleWorkZeroLatencyPoll) {
     ++i;
   }
 
-  // switch scheduling method
+  // switch idle mode
 
   {
     initPool(10);
-    pool_->setSignalingWake(false, 0us);
+    pool_->setIdleMode(dispenso::IdleMode::kSpin);
 
     i = 0;
     for (int& o : outputs) {
@@ -419,18 +381,15 @@ TEST_P(ThreadPoolTest, SimpleWorkZeroLatencyPoll) {
   }
 }
 
-// Tests for spin-poll with sleep mode (non-signaling wake)
-// This mode was the previous default before signaling wake became default
+// Tests for IdleMode::kSpin (threads that never sleep).
 
-TEST(ThreadPool, SpinPollWithSleep) {
-  using namespace std::chrono_literals;
+TEST(ThreadPool, SpinIdle) {
   constexpr int kWorkItems = 1000;
   std::vector<int> outputs(kWorkItems, 0);
 
   {
     dispenso::ThreadPool pool(4);
-    // Enable spin-poll with sleep mode (non-signaling)
-    pool.setSignalingWake(false, 100us);
+    pool.setIdleMode(dispenso::IdleMode::kSpin);
 
     int i = 0;
     for (int& o : outputs) {
@@ -446,14 +405,13 @@ TEST(ThreadPool, SpinPollWithSleep) {
   }
 }
 
-TEST(ThreadPool, SpinPollWithSleepForceQueue) {
-  using namespace std::chrono_literals;
+TEST(ThreadPool, SpinIdleForceQueue) {
   constexpr int kWorkItems = 1000;
   std::vector<int> outputs(kWorkItems, 0);
 
   {
     dispenso::ThreadPool pool(4);
-    pool.setSignalingWake(false, 200us);
+    pool.setIdleMode(dispenso::IdleMode::kSpin);
 
     int i = 0;
     for (int& o : outputs) {
@@ -469,14 +427,14 @@ TEST(ThreadPool, SpinPollWithSleepForceQueue) {
   }
 }
 
-TEST(ThreadPool, SpinPollWithSleepResizeConcurrent) {
+TEST(ThreadPool, SpinIdleResizeConcurrent) {
   using namespace std::chrono_literals;
   constexpr int kWorkItems = 10000;
   std::vector<int> outputs(kWorkItems, 0);
 
   {
     dispenso::ThreadPool pool(8);
-    pool.setSignalingWake(false, 50us);
+    pool.setIdleMode(dispenso::IdleMode::kSpin);
 
     std::thread resizer([&pool]() {
       for (int j = 0; j < 20; ++j) {
@@ -504,7 +462,6 @@ TEST(ThreadPool, SpinPollWithSleepResizeConcurrent) {
 }
 
 TEST(ThreadPool, TransitionBetweenModes) {
-  using namespace std::chrono_literals;
   constexpr int kWorkItems = 500;
   std::vector<int> outputs(kWorkItems, 0);
 
@@ -516,14 +473,18 @@ TEST(ThreadPool, TransitionBetweenModes) {
     pool.schedule([i, &outputs]() { outputs[static_cast<size_t>(i)] = i * 2; });
   }
 
-  // Switch to spin-poll with sleep
-  pool.setSignalingWake(false, 100us);
+  EXPECT_EQ(pool.idleMode(), dispenso::IdleMode::kSleep);
+
+  // Switch to spinning
+  pool.setIdleMode(dispenso::IdleMode::kSpin);
+  EXPECT_EQ(pool.idleMode(), dispenso::IdleMode::kSpin);
   for (; i < 2 * kWorkItems / 3; ++i) {
     pool.schedule([i, &outputs]() { outputs[static_cast<size_t>(i)] = i * 2; });
   }
 
-  // Switch back to signaling wake
-  pool.setSignalingWake(true, 100us);
+  // Switch back to sleeping
+  pool.setIdleMode(dispenso::IdleMode::kSleep);
+  EXPECT_EQ(pool.idleMode(), dispenso::IdleMode::kSleep);
   for (; i < kWorkItems; ++i) {
     pool.schedule([i, &outputs]() { outputs[static_cast<size_t>(i)] = i * 2; });
   }
@@ -536,37 +497,118 @@ TEST(ThreadPool, TransitionBetweenModes) {
   }
 }
 
-TEST(ThreadPool, SpinPollWithDifferentSleepDurations) {
+// Threads asleep when the mode becomes kSpin are woken; work scheduled after the switch runs
+// (and, with a long backstop, promptly: nothing waits for a sleeping thread's timeout).
+TEST(ThreadPool, SpinIdleAfterThreadsSleep) {
   using namespace std::chrono_literals;
   constexpr int kWorkItems = 200;
-
-  for (auto sleepDur : {10us, 50us, 100us, 500us, 1000us}) {
-    std::vector<int> outputs(kWorkItems, 0);
-
-    {
-      dispenso::ThreadPool pool(4);
-      pool.setSignalingWake(false, sleepDur);
-
-      for (int i = 0; i < kWorkItems; ++i) {
-        pool.schedule([i, &outputs]() { outputs[static_cast<size_t>(i)] = i + 1; });
-      }
-    }
-
+  std::vector<int> outputs(kWorkItems, 0);
+  {
+    dispenso::ThreadPool pool(4);
+    dispenso::detail::ForkJoinAccess::setWakeBackstop(pool, 10s);
+    std::this_thread::sleep_for(50ms); // long enough for the idle threads to sleep
+    pool.setIdleMode(dispenso::IdleMode::kSpin);
+    dispenso::TaskSet tasks(pool);
     for (int i = 0; i < kWorkItems; ++i) {
-      EXPECT_EQ(outputs[static_cast<size_t>(i)], i + 1)
-          << "Failed with sleep duration " << sleepDur.count() << "us";
+      tasks.schedule([i, &outputs]() { outputs[static_cast<size_t>(i)] = i + 1; });
+    }
+    tasks.wait();
+  }
+  for (int i = 0; i < kWorkItems; ++i) {
+    EXPECT_EQ(outputs[static_cast<size_t>(i)], i + 1);
+  }
+}
+
+// Bursts of tasks queued from outside a pool that never sleeps all run. The pool's hint that its
+// central queue holds work can read false over a queued task; a sleeping pool's last searcher
+// repairs it on its way to sleep, and spinning threads must do it themselves (without that, a
+// 4-thread pool stranded a task within the first few hundred bursts).
+TEST(ThreadPool, SpinIdleQueuedBurstsFromOutsideAllRun) {
+  constexpr int kBursts = 1000;
+  constexpr int kTasks = 300;
+  dispenso::ThreadPool pool(4);
+  pool.setIdleMode(dispenso::IdleMode::kSpin);
+  for (int b = 0; b < kBursts; ++b) {
+    std::atomic<int> done(0);
+    for (int i = 0; i < kTasks; ++i) {
+      pool.schedule(
+          [&done]() { done.fetch_add(1, std::memory_order_release); }, dispenso::ForceQueuingTag());
+    }
+    // Wait without helping (a helping wait would run the stranded task itself).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (done.load(std::memory_order_acquire) != kTasks &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    ASSERT_EQ(done.load(), kTasks) << "burst " << b;
+  }
+}
+
+// Parallel loops, nested and uneven, on a pool that never sleeps.
+TEST(ThreadPool, SpinIdleParallelFor) {
+  dispenso::ThreadPool pool(6);
+  pool.setIdleMode(dispenso::IdleMode::kSpin);
+  for (int round = 0; round < 50; ++round) {
+    std::vector<int64_t> sums(64, 0);
+    dispenso::TaskSet tasks(pool);
+    dispenso::parallel_for(tasks, 0, 64, [&pool, &sums](int i) {
+      dispenso::TaskSet inner(pool);
+      std::vector<int64_t> part(static_cast<size_t>(i) + 1, 0);
+      dispenso::parallel_for(inner, 0, i + 1, [&part](int j) { part[static_cast<size_t>(j)] = j; });
+      int64_t total = 0;
+      for (int64_t v : part) {
+        total += v;
+      }
+      sums[static_cast<size_t>(i)] = total;
+    });
+    for (int i = 0; i < 64; ++i) {
+      ASSERT_EQ(sums[static_cast<size_t>(i)], static_cast<int64_t>(i) * (i + 1) / 2);
     }
   }
 }
 
-TEST(ThreadPool, SingleThreadSpinPoll) {
+// The deprecated setSignalingWake maps onto the idle modes: a zero sleep spins, anything else
+// sleeps.
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+TEST(ThreadPool, DeprecatedSetSignalingWakeMapsToIdleMode) {
   using namespace std::chrono_literals;
+  dispenso::ThreadPool pool(2);
+  pool.setSignalingWake(false, 0us);
+  EXPECT_EQ(pool.idleMode(), dispenso::IdleMode::kSpin);
+  pool.setSignalingWake(true, 100us);
+  EXPECT_EQ(pool.idleMode(), dispenso::IdleMode::kSleep);
+  pool.setSignalingWake(true, 0us);
+  EXPECT_EQ(pool.idleMode(), dispenso::IdleMode::kSpin);
+  pool.setSignalingWake(false, 200us);
+  EXPECT_EQ(pool.idleMode(), dispenso::IdleMode::kSleep);
+  std::atomic<int> ran(0);
+  {
+    dispenso::TaskSet tasks(pool);
+    for (int i = 0; i < 100; ++i) {
+      tasks.schedule([&ran]() { ran.fetch_add(1); });
+    }
+  }
+  EXPECT_EQ(ran.load(), 100);
+}
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+TEST(ThreadPool, SingleThreadSpinIdle) {
   constexpr int kWorkItems = 100;
   std::vector<int> outputs(kWorkItems, 0);
 
   {
     dispenso::ThreadPool pool(1);
-    pool.setSignalingWake(false, 100us);
+    pool.setIdleMode(dispenso::IdleMode::kSpin);
 
     for (int i = 0; i < kWorkItems; ++i) {
       pool.schedule([i, &outputs]() { outputs[static_cast<size_t>(i)] = i * 3; });
@@ -1012,7 +1054,7 @@ TEST(ThreadPool, BurstsFromOutsideNeverWaitForASleepTimeout) {
   const auto kWork = std::chrono::microseconds(100);
   const auto kBound = std::chrono::milliseconds(500);
   dispenso::ThreadPool pool(kThreads);
-  pool.setSignalingWake(true, std::chrono::seconds(2));
+  dispenso::detail::ForkJoinAccess::setWakeBackstop(pool, std::chrono::seconds(2));
   std::chrono::steady_clock::duration worst{0};
   for (int f = 0; f < kFrames; ++f) {
     std::atomic<int> done(0);
@@ -1141,7 +1183,7 @@ TEST(ThreadPool, BulkWakeReachesSleepersBehindBusyThreads) {
   std::atomic<bool> releaseSecond(false);
   std::atomic<bool> releaseAll(false);
   dispenso::ThreadPool pool(16);
-  pool.setSignalingWake(true, 10s);
+  dispenso::detail::ForkJoinAccess::setWakeBackstop(pool, 10s);
   // Occupy every thread once, then let the second half go idle and fall asleep.
   pool.scheduleBulk(16, [&](size_t) {
     return [&]() {

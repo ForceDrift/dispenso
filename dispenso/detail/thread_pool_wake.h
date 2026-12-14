@@ -42,9 +42,9 @@
 //    group other than g0 to at most one host thread, and a host wakes only
 //    its one target, so a dispatch issues at most numGroups - 1 cascade
 //    wakes.
-//  - wakeAll (shutdown) bumps every group's epoch and wakes every group with
-//    a set bit, so no worker can stay parked past shutdown beyond the
-//    timeout backstop.
+//  - wakeAll (shutdown, resize, and a switch to IdleMode::kSpin) bumps every
+//    group's epoch and wakes every group with a set bit, so no worker can stay
+//    parked past shutdown beyond the timeout backstop.
 //
 // Tuning knobs and how their defaults were chosen are in
 // docs/development/architecture/wake_tuning.md.

@@ -107,19 +107,11 @@ void ThreadPool::resizeLocked(ssize_t sn) {
   for (size_t i = 0; i < n; ++i) {
     threads_.emplace_back();
     int32_t ringIdx = static_cast<int32_t>(i);
-    if (enableEpochWaiter_.load(std::memory_order_acquire)) {
-      threads_.back().setThread(
-          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = n]() {
-            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
-            threadLoopWake(back, ringIdx);
-          }));
-    } else {
-      threads_.back().setThread(
-          std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = n]() {
-            bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
-            threadLoopPoll(back, ringIdx);
-          }));
-    }
+    threads_.back().setThread(
+        std::thread([this, &back = threads_.back(), ringIdx, nodeSets, numThreads = n]() {
+          bindToNode(*nodeSets, static_cast<size_t>(ringIdx), numThreads);
+          threadLoop(back, ringIdx);
+        }));
   }
 
   if (!sn) {

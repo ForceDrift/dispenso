@@ -588,7 +588,8 @@ struct RegionJob : JobDescriptor {
           ctx.me->leftGen = gen;
           return; // leave (our deque is empty)
         }
-        if (saturated >= kParkAfter) {
+        // A pool set never to sleep (IdleMode::kSpin) does not park its region's caller either.
+        if (saturated >= kParkAfter && pool->idleMode() != IdleMode::kSpin) {
           if (park(ctx)) {
             backoff = 1;
           }

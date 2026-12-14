@@ -48,6 +48,21 @@ dispenso::ThreadPool myPool(4);  // 4 worker threads
 > in computation.
 > Use `dispenso::resizeGlobalThreadPool(n)` to change it.
 
+When a pool's threads run out of work, they spin briefly and then sleep until work is
+scheduled, so an idle pool uses almost no CPU. For latency-critical work on dedicated cores,
+where a wake-up after a short idle gap can miss a deadline (rendering each band of a frame
+just before the display scans it out, for example), a pool can keep its threads spinning
+instead:
+
+```cpp
+dispenso::ThreadPool renderPool(7);
+renderPool.setIdleMode(dispenso::IdleMode::kSpin);  // threads never sleep
+```
+
+Every thread of such a pool then uses a full core all the time, idle or not. Don't use it for
+the global pool or for a pool that shares its cores with other work. The mode can be changed at
+any time.
+
 ### Task Sets
 
 A `TaskSet` groups related tasks and provides a way to wait for their completion:

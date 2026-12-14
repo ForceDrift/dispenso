@@ -2,9 +2,11 @@ Unreleased
 
 ### New features
 * `dispenso::currentTaskCanceled()` and `dispenso::cancelCurrentTaskSet()` (`task_set.h`): from inside a task, whether the task set it runs in has been canceled, and cancel that set. They are the cooperative-cancellation uses of `parentTaskSet()` without its `TaskSetBase*` (TBB: `tbb::is_current_task_group_canceling()` and `task_group::cancel()`).
+* `ThreadPool::setIdleMode(IdleMode)` chooses what a pool's threads do when they run out of work: `IdleMode::kSleep` (the default: spin briefly, then sleep until woken) or `IdleMode::kSpin` (never sleep), for latency-critical work on dedicated cores. It takes effect at once, from any thread, without restarting the pool's threads; `idleMode()` reads it. A new benchmark, `beam_chase_benchmark`, renders each band of a frame just before a simulated display scans it out: on 28 cores of a Xeon, at 60 Hz the default mode missed 6-22% of frames and `kSpin` at most 0.2%, and at 240 Hz with 8 or more threads 13-22% against at most 0.1%, with `kSpin` using every core all the time (at 120 Hz the two were level).
 
 ### Deprecations
-* `parentTaskSet()` is deprecated: use the two functions above, or pass the set to the task. It returns `TaskSetBase`, an implementation type, and becomes internal in 2.0.
+* `parentTaskSet()` is deprecated: use `currentTaskCanceled()` and `cancelCurrentTaskSet()`, or pass the set to the task. It returns `TaskSetBase`, an implementation type, and becomes internal in 2.0.
+* `ThreadPool::setSignalingWake()` is deprecated in favour of `setIdleMode()`, and removed in 2.0. Poll mode, in which idle threads woke on a timer to look for work, is gone: a zero sleep duration still means threads that never sleep (`IdleMode::kSpin`), and any other call selects the default, whose signaled wake-ups were faster than polling in every case measured (with a 200 us poll period, up to all frames missed in `beam_chase_benchmark`). The defines `DISPENSO_WAKEUP_ENABLE` and `DISPENSO_POLL_PERIOD_US` are ignored, warn when set, and are removed in 2.0, as are the constants `kDefaultWakeupEnable` and `kDefaultSleepLenUs`.
 
 1.7.0 (December 8, 2026)
 

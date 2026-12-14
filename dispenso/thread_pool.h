@@ -70,24 +70,15 @@ template <typename Result>
 class FutureImplBase;
 } // namespace detail
 
-#if !defined(DISPENSO_WAKEUP_ENABLE)
-#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
-#define DISPENSO_WAKEUP_ENABLE 1
-#else
-#define DISPENSO_WAKEUP_ENABLE 0
-#endif // platform
-#endif // DISPENSO_WAKEUP_ENABLE
-
-// Poll-mode timeout: the interval at which idle threads wake to check for work
-// when explicit wake signaling is disabled. Short because polling is the only
-// mechanism that discovers newly scheduled work.
-#if !defined(DISPENSO_POLL_PERIOD_US)
-#if defined(_WIN32)
-#define DISPENSO_POLL_PERIOD_US 1000
-#else
-#define DISPENSO_POLL_PERIOD_US 200
+// Poll mode (idle threads waking on a timer to look for work) is gone: idle threads are always
+// woken by signaling, or spin (IdleMode::kSpin). Its two defines are ignored, and go in 2.0.
+#if (defined(DISPENSO_WAKEUP_ENABLE) || defined(DISPENSO_POLL_PERIOD_US)) && \
+    !defined(DISPENSO_NO_DEPRECATION_WARNINGS)
+#pragma message(                                                                                \
+    "dispenso: DISPENSO_WAKEUP_ENABLE and DISPENSO_POLL_PERIOD_US are deprecated and ignored; " \
+    "idle pool threads are always woken by signaling. For threads that never sleep, use "       \
+    "ThreadPool::setIdleMode(IdleMode::kSpin). Both defines are removed in 2.0.")
 #endif
-#endif // DISPENSO_POLL_PERIOD_US
 
 // Wake-mode backstop: in wake mode, threads are woken explicitly via
 // futex/WaitOnAddress/ulock. This timeout bounds worst-case latency from rare
@@ -98,10 +89,32 @@ class FutureImplBase;
 #define DISPENSO_WAKE_BACKSTOP_US 100000
 #endif
 
-constexpr bool kDefaultWakeupEnable = DISPENSO_WAKEUP_ENABLE;
+DISPENSO_DEPRECATED("Poll mode is gone; see ThreadPool::setIdleMode. Removed in 2.0.")
+constexpr bool kDefaultWakeupEnable = true;
 
-constexpr uint32_t kDefaultSleepLenUs =
-    kDefaultWakeupEnable ? DISPENSO_WAKE_BACKSTOP_US : DISPENSO_POLL_PERIOD_US;
+DISPENSO_DEPRECATED("Poll mode is gone; see ThreadPool::setIdleMode. Removed in 2.0.")
+constexpr uint32_t kDefaultSleepLenUs = DISPENSO_WAKE_BACKSTOP_US;
+
+/**
+ * What a ThreadPool's threads do when they run out of work.
+ **/
+enum class IdleMode {
+  /**
+   * The default. A thread spins for a short time (longer while jobs arrive close together), then
+   * sleeps until work is scheduled. Idle pools use almost no CPU.
+   **/
+  kSleep,
+  /**
+   * Threads never sleep: an idle thread keeps looking for work, so new work starts without a
+   * wake-up. For pools on cores dedicated to latency-critical work, such as rendering each band of
+   * a frame just before the display scans it out (beam chasing), where a wake-up after a gap of a
+   * few hundred microseconds can miss a deadline. Every thread of the pool uses a full core all
+   * the time, idle or not, and competes with every other thread on those cores (including the SMT
+   * sibling of each core). Never use it for the global pool, or for a pool sharing cores with
+   * other work.
+   **/
+  kSpin,
+};
 
 /**
  * A simple tag specifier that can be fed to TaskSets and
@@ -145,32 +158,36 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   DISPENSO_DLL_ACCESS ThreadPool(size_t n, size_t poolLoadMultiplier = 32);
 
   /**
-   * Enable or disable signaling wake functionality.  If enabled, this will try to ensure that
-   * threads are woken up proactively when work has not been available and it becomes available.
-   * This function is blocking and potentially very slow.  Repeated use is discouraged.
+   * Set what the pool's threads do when they run out of work (see IdleMode). Takes effect at
+   * once and may be called at any time, from any thread, with work in flight; threads asleep when
+   * the mode becomes IdleMode::kSpin are woken so that they spin.
    *
-   * @param enable If set true, turns on signaling wake.  If false, turns it off.
-   * @param sleepDuration If enable is true, this is the length of time a thread will wait for a
-   * signal before waking up.  If enable is false, this is the length of time a thread will sleep
-   * between polling.
-   *
-   * @note It is highly recommended to leave signaling wake enabled on Windows platforms, as
-   * sleeping/polling tends to perform poorly for intermittent workloads.  For Mac/Linux platforms,
-   * it is okay to enable signaling wake, particularly if you wish to set a longer expected duration
-   * between work.  If signaling wake is disabled, ensure sleepDuration is small (e.g. 200us) for
-   * best performance.  Most users will not need to call this function, as defaults are reasonable.
-   *
-   *
+   * @param mode The new idle mode.
+   **/
+  DISPENSO_DLL_ACCESS void setIdleMode(IdleMode mode);
+
+  /**
+   * @return The pool's idle mode (IdleMode::kSleep unless set).
+   **/
+  IdleMode idleMode() const {
+    return idleMode_.load(std::memory_order_relaxed);
+  }
+
+  /**
+   * Formerly switched between signaling wake and poll mode. Poll mode is gone: a zero
+   * sleepDuration (with either value of enable) selects IdleMode::kSpin, which is what it did
+   * before; anything else selects IdleMode::kSleep, whose signaled wake-ups are faster than polling
+   * was. The sleep length is no longer used.
+   * @deprecated Use setIdleMode(); setSignalingWake() is removed in 2.0.
    **/
   template <class Rep, class Period>
+  DISPENSO_DEPRECATED("Use setIdleMode(). setSignalingWake() is removed in 2.0.")
   void setSignalingWake(
       bool enable,
       const std::chrono::duration<Rep, Period>& sleepDuration =
-          std::chrono::microseconds(kDefaultSleepLenUs)) {
-    setSignalingWake(
-        enable,
-        static_cast<uint32_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(sleepDuration).count()));
+          std::chrono::microseconds(DISPENSO_WAKE_BACKSTOP_US)) {
+    (void)enable;
+    setIdleMode(sleepDuration.count() == 0 ? IdleMode::kSpin : IdleMode::kSleep);
   }
 
   /**
@@ -257,28 +274,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
 
   DISPENSO_DLL_ACCESS uint32_t waitOnThread(int32_t threadIdx, uint32_t priorEpoch);
 
-  void setSignalingWake(bool enable, uint32_t sleepDurationUs) DISPENSO_NO_THREAD_SAFETY_ANALYSIS {
-    std::lock_guard<std::mutex> lk(threadsMutex_);
-    ssize_t currentPoolSize = numThreads();
-    resizeLocked(0);
-    enableEpochWaiter_.store(enable, std::memory_order_release);
-    sleepLengthUs_.store(sleepDurationUs, std::memory_order_release);
-    resizeLocked(currentPoolSize);
-  }
-
   DISPENSO_DLL_ACCESS void resizeLocked(ssize_t n);
 
   void executeNext(OnceFunction work);
 
-  template <bool kUseWakeSleep>
-  void threadLoopImpl(PerThreadData& threadData, int32_t ringIndex);
-
-  void threadLoopWake(PerThreadData& threadData, int32_t ringIndex) {
-    threadLoopImpl<true>(threadData, ringIndex);
-  }
-  void threadLoopPoll(PerThreadData& threadData, int32_t ringIndex) {
-    threadLoopImpl<false>(threadData, ringIndex);
-  }
+  void threadLoop(PerThreadData& threadData, int32_t ringIndex);
 
   void markWorkDone(bool& isWorking);
   // Count the thread as working before it runs a task it found. Wake decisions read
@@ -539,7 +539,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // It can read false over a queued task: a clear can overwrite a concurrent
   // producer's set, or follow a try_dequeue that failed spuriously. The last
   // thread to stop searching looks at the queue itself before it sleeps (see
-  // threadLoopImpl) and sets the flag again, so such a task waits at most for
+  // threadLoop) and sets the flag again, so such a task waits at most for
   // the searching threads to give up, never for a sleeping thread's timeout.
   alignas(kDestructiveInterferenceSize) std::atomic<bool> centralQueueNonEmpty_{false};
   // Producers' enqueue fence (light) and the last searcher's before it looks at the queue on its
@@ -691,8 +691,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
       size_t rings,
       bool& isWorking);
 
-  alignas(kDestructiveInterferenceSize) std::atomic<bool> enableEpochWaiter_{kDefaultWakeupEnable};
-  std::atomic<uint32_t> sleepLengthUs_{kDefaultSleepLenUs};
+  // Read by idle threads at the end of their spin; on its own line, as the wake flag it replaced.
+  alignas(kDestructiveInterferenceSize) std::atomic<IdleMode> idleMode_{IdleMode::kSleep};
+  // How long a sleeping thread waits before looking again unwoken: a backstop against a lost wake,
+  // not the mechanism. Tests lengthen it (ForkJoinAccess::setWakeBackstop) so a lost wake shows.
+  std::atomic<uint32_t> wakeBackstopUs_{DISPENSO_WAKE_BACKSTOP_US};
 
   // Wake infrastructure: per-group EpochWaiters and sleep masks, cascade table.
   // Atomic pointer — schedule paths load with relaxed ordering.
@@ -755,6 +758,11 @@ namespace detail {
 // Internal, not public API: dispenso's algorithms (and tests) reach the pool's fork-join job
 // primitive through here. See ThreadPool::tryForkJoin.
 struct ForkJoinAccess {
+  // For tests: lengthen the sleep backstop, so that work left waiting for it (a lost wake) takes
+  // long enough to detect.
+  static void setWakeBackstop(ThreadPool& pool, std::chrono::microseconds backstop) {
+    pool.wakeBackstopUs_.store(static_cast<uint32_t>(backstop.count()), std::memory_order_relaxed);
+  }
   // Queues f on the pool's placed path (proactive wake), never inline.
   template <typename F>
   static void scheduleQueuedPlaced(ThreadPool& pool, F&& f) {
@@ -772,7 +780,7 @@ struct ForkJoinAccess {
   // push made threads wake, find nothing, and park again: 230x the context switches).
   static void wakeOneSleeper(ThreadPool& pool) {
     auto* ws = consumeLoad(pool.wakeState_);
-    if (ws == nullptr || !pool.enableEpochWaiter_.load(std::memory_order_relaxed)) {
+    if (ws == nullptr) {
       return;
     }
     const int32_t sleeping = ws->totalSleeping();
@@ -1035,7 +1043,7 @@ DISPENSO_INLINE void ThreadPool::scheduleImpl(OnceFunction task, moodycamel::Pro
   // avoids thundering herd on the central queue while still waking
   // threads proportionally to submitted work over a burst.
   auto* ws = detail::consumeLoad(wakeState_);
-  if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
+  if (ws) {
     int32_t sleeping = ws->totalSleeping();
     if (sleeping > 0) {
       ssize_t pending = workRemaining_.load(std::memory_order_relaxed);
@@ -1062,7 +1070,7 @@ DISPENSO_INLINE void ThreadPool::scheduleImplPlaced(
   // Deeper backlogs are left to the wake chain (chainWake): waking on queue depth here woke
   // threads that arrived ~10 us later to find the work already taken, spun, and parked again.
   auto* ws = detail::consumeLoad(wakeState_);
-  if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
+  if (ws) {
     int32_t sleeping = ws->totalSleeping();
     if (sleeping > 0 && searchingThreads(*ws, sleeping) < kSpinnerWakeThreshold) {
       ws->claimAndWakeOne();
@@ -1179,8 +1187,7 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsFastPath(
   // one wake-all on the seed group; the woken threads cascade in parallel
   // to all other groups, then run their own user work.
   auto* wsCascade = detail::consumeLoad(wakeState_);
-  bool useCascade = enableEpochWaiter_.load(std::memory_order_acquire) && wsCascade &&
-      wsCascade->totalSleeping() > 0;
+  bool useCascade = wsCascade && wsCascade->totalSleeping() > 0;
   for (size_t ring = 0; ring < count && ring < ringCount; ++ring) {
     OnceFunction task = gen(ring);
     int32_t target = useCascade
@@ -1304,7 +1311,7 @@ inline void ThreadPool::wakeForRingBulk(size_t count) {
     return;
   }
   auto* ws = detail::consumeLoad(wakeState_);
-  if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
+  if (ws) {
 #if !defined(DISPENSO_DISABLE_CASCADE_WAKERANGE)
     ws->cascadeWakeSeed(static_cast<int32_t>(count));
 #else
@@ -1426,7 +1433,7 @@ void ThreadPool::scheduleBulkEnqueue(
   // tasks they arrived to an empty queue and parked again, and the producer paid for the wakes
   // (10000 short tasks on 112 threads: ~4200 context switches per call, 2.4x slower).
   auto* ws = detail::consumeLoad(wakeState_);
-  if (enableEpochWaiter_.load(std::memory_order_acquire) && ws) {
+  if (ws) {
     int32_t sleeping = ws->totalSleeping();
     if (sleeping > 0 && searchingThreads(*ws, sleeping) < kSpinnerWakeThreshold) {
       int32_t toWake = std::min(
