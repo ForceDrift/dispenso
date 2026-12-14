@@ -206,7 +206,7 @@ Complete program: [examples/task_set_example.cpp](https://github.com/dispenso-cp
 Key points:
 - `TaskSet` is for single-threaded scheduling
 - `ConcurrentTaskSet` allows scheduling from multiple threads
-- Both support cancellation for cooperative early termination
+- Both support cancellation for cooperative early termination: `cancel()` on the set, and inside a task `dispenso::currentTaskCanceled()` and `dispenso::cancelCurrentTaskSet()`
 - The destructor waits for all tasks to complete
 
 ---

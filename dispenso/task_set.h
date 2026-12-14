@@ -852,10 +852,42 @@ class ConcurrentTaskSet : public TaskSetBase {
 };
 
 /**
+ * Whether the task set whose task is running on the calling thread has been canceled: by its
+ * cancel(), by cancelCurrentTaskSet(), by a canceled parent (ParentCascadeCancel::kOn), or by an
+ * exception from one of its tasks. For cooperative cancellation, a long task polls this and
+ * returns early. False when the calling thread is not running a task of a TaskSet or
+ * ConcurrentTaskSet.
+ *
+ * @note A task that schedule() runs inline on the calling thread (rather than queuing it) runs as
+ * part of whatever that thread was running, so this reports the set of the enclosing task, if
+ * any, not the set the task was scheduled on.
+ **/
+inline bool currentTaskCanceled() {
+  TaskSetBase* set = detail::currentTaskSet();
+  return set != nullptr && set->canceled();
+}
+
+/**
+ * Cancels the task set whose task is running on the calling thread, as its cancel() would: tasks
+ * of the set that have not started are skipped, and sets registered with it through
+ * ParentCascadeCancel::kOn are canceled too. Does nothing when the calling thread is not running
+ * a task of a TaskSet or ConcurrentTaskSet. The note on currentTaskCanceled() applies.
+ **/
+inline void cancelCurrentTaskSet() {
+  if (TaskSetBase* set = detail::currentTaskSet()) {
+    set->cancel();
+  }
+}
+
+/**
  * Get access to the parent task set that scheduled the currently running code. nullptr if called
  * outside the context of a (Concurrent)TaskSet schedule.
  *
+ * @deprecated Use currentTaskCanceled() and cancelCurrentTaskSet(), or pass the set to the task.
+ * It returns TaskSetBase, an implementation type; 2.0 makes it internal.
  **/
+DISPENSO_DEPRECATED(
+    "use currentTaskCanceled() or cancelCurrentTaskSet(); parentTaskSet() becomes internal in 2.0")
 DISPENSO_DLL_ACCESS TaskSetBase* parentTaskSet();
 
 } // namespace dispenso

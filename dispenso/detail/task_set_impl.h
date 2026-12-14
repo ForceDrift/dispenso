@@ -41,8 +41,8 @@ class LimitGatedScheduler;
 struct SchedulePlacedWrapper;
 
 // The calling thread's stack of task sets whose tasks it is running (the innermost is
-// parentTaskSet()). Waits run other tasks, so the depth can exceed kMaxSize; past it, size keeps
-// counting but nothing more is stored, and parentTaskSet() reports no parent (see there).
+// currentTaskSet()). Waits run other tasks, so the depth can exceed kMaxSize; past it, size keeps
+// counting but nothing more is stored, and currentTaskSet() reports none (see parentTaskSet()).
 struct ThreadTaskStack {
   static constexpr int32_t kMaxSize = 64;
   int32_t size = 0;
@@ -133,7 +133,13 @@ DISPENSO_DLL_ACCESS TaskSetCounters* acquireTaskSetCounters();
 DISPENSO_DLL_ACCESS void releaseTaskSetCounters(TaskSetCounters* counters);
 } // namespace detail
 
-DISPENSO_DLL_ACCESS TaskSetBase* parentTaskSet();
+namespace detail {
+// The set whose task the calling thread is running, or null (see ThreadTaskStack). What
+// parentTaskSet(), currentTaskCanceled() and cancelCurrentTaskSet() report.
+inline TaskSetBase* currentTaskSet() {
+  return threadTaskStack().top();
+}
+} // namespace detail
 
 class TaskSetBase {
  public:
@@ -171,7 +177,8 @@ class TaskSetBase {
     pool_.outstandingTaskSets_.fetch_add(1, std::memory_order_acquire);
 #endif
 
-    parent_ = (registerForParentCancel == ParentCascadeCancel::kOn) ? parentTaskSet() : nullptr;
+    parent_ =
+        (registerForParentCancel == ParentCascadeCancel::kOn) ? detail::currentTaskSet() : nullptr;
 
     if (parent_) {
       parent_->registerChild(this);

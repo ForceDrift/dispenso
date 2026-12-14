@@ -1,3 +1,11 @@
+Unreleased
+
+### New features
+* `dispenso::currentTaskCanceled()` and `dispenso::cancelCurrentTaskSet()` (`task_set.h`): from inside a task, whether the task set it runs in has been canceled, and cancel that set. They are the cooperative-cancellation uses of `parentTaskSet()` without its `TaskSetBase*` (TBB: `tbb::is_current_task_group_canceling()` and `task_group::cancel()`).
+
+### Deprecations
+* `parentTaskSet()` is deprecated: use the two functions above, or pass the set to the task. It returns `TaskSetBase`, an implementation type, and becomes internal in 2.0.
+
 1.7.0 (December 8, 2026)
 
 dispenso 1.7 rebuilds the thread pool's scheduling around fork-join jobs and work stealing. A blocking loop publishes one job that pool threads claim work from, instead of queuing a task per thread; task sets, the new waiting `parallel_invoke` and graphs spread work through per-thread work-stealing deques; and pipelines run as one job of participants. Waking, idling and memory placement were reworked to match, and an external review of the code (by [@bigerl](https://github.com/bigerl), among others) led to fixes for many long-standing bugs, mostly in exception safety and in waits. Times below are from a two-socket 112-thread Xeon unless they say otherwise; the benchmark dashboard compares dispenso with TBB, OpenMP, Taskflow and folly on Linux, Windows, macOS and Android.

@@ -25,6 +25,8 @@ several areas and provides a simpler, more focused API.
 | `tbb::task_group` | `dispenso::TaskSet` |
 | `tbb::task_group::run` | `dispenso::TaskSet::schedule` |
 | `tbb::task_group::wait` | `dispenso::TaskSet::wait` |
+| `tbb::task_group::cancel` | `dispenso::TaskSet::cancel` |
+| `tbb::is_current_task_group_canceling` | `dispenso::currentTaskCanceled` |
 | `tbb::concurrent_vector` | `dispenso::ConcurrentVector` |
 | `tbb::flow::graph` | `dispenso::Graph` |
 | `tbb::global_control` | `dispenso::ThreadPool` configuration |

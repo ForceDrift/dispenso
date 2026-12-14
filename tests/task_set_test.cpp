@@ -263,12 +263,12 @@ TEST(TaskSet, OneChildCancels) {
 
   tasks.schedule(
       []() {
-        while (!dispenso::parentTaskSet()->canceled())
+        while (!dispenso::currentTaskCanceled())
           ;
       },
       dispenso::ForceQueuingTag());
 
-  tasks.schedule([]() { dispenso::parentTaskSet()->cancel(); }, dispenso::ForceQueuingTag());
+  tasks.schedule([]() { dispenso::cancelCurrentTaskSet(); }, dispenso::ForceQueuingTag());
   EXPECT_TRUE(tasks.wait());
 }
 
@@ -278,7 +278,7 @@ TEST(TaskSet, ParentThreadCancels) {
 
   tasks.schedule(
       []() {
-        while (!dispenso::parentTaskSet()->canceled())
+        while (!dispenso::currentTaskCanceled())
           ;
       },
       dispenso::ForceQueuingTag());
@@ -295,7 +295,7 @@ TEST(TaskSet, CascadingCancelOne) {
       [&pool]() {
         dispenso::TaskSet tasks2(pool, dispenso::ParentCascadeCancel::kOn);
         tasks2.schedule([]() {
-          while (!dispenso::parentTaskSet()->canceled())
+          while (!dispenso::currentTaskCanceled())
             ;
         });
       },
@@ -337,7 +337,7 @@ TEST(TaskSet, CascadingManyCancel) {
           dispenso::TaskSet tasks2(pool, dispenso::ParentCascadeCancel::kOn);
           for (size_t j = 0; j < kBranchFactor; ++j) {
             tasks2.schedule([]() {
-              while (!dispenso::parentTaskSet()->canceled()) {
+              while (!dispenso::currentTaskCanceled()) {
               }
             });
           }
@@ -544,7 +544,7 @@ TEST(TaskSet, ExceptionCancels) {
 
   tasks.schedule(
       []() {
-        while (!dispenso::parentTaskSet()->canceled())
+        while (!dispenso::currentTaskCanceled())
           ;
       },
       dispenso::ForceQueuingTag());
@@ -598,7 +598,7 @@ TEST(TaskSet, CanceledStateBeforeCancellation) {
 
   std::atomic<bool> sawNotCanceled{false};
   tasks.schedule([&sawNotCanceled]() {
-    if (dispenso::parentTaskSet() && !dispenso::parentTaskSet()->canceled()) {
+    if (!dispenso::currentTaskCanceled()) {
       sawNotCanceled.store(true);
     }
   });
@@ -705,7 +705,7 @@ TEST(ConcurrentTaskSet, CanceledState) {
 
   tasks.schedule(
       []() {
-        while (!dispenso::parentTaskSet()->canceled()) {
+        while (!dispenso::currentTaskCanceled()) {
           std::this_thread::yield();
         }
       },
@@ -852,7 +852,7 @@ TEST(TaskSet, ScheduleBulkCancellation) {
   for (int i = 0; i < 4; ++i) {
     tasks.schedule(
         []() {
-          while (!dispenso::parentTaskSet()->canceled()) {
+          while (!dispenso::currentTaskCanceled()) {
             std::this_thread::yield();
           }
         },
@@ -1011,7 +1011,7 @@ TEST(ConcurrentTaskSet, ScheduleBulkCancellation) {
   for (int i = 0; i < 4; ++i) {
     tasks.schedule(
         []() {
-          while (!dispenso::parentTaskSet()->canceled()) {
+          while (!dispenso::currentTaskCanceled()) {
             std::this_thread::yield();
           }
         },
@@ -1030,6 +1030,14 @@ TEST(ConcurrentTaskSet, ScheduleBulkCancellation) {
 // Waits run other tasks, so task sets can nest deeper on one thread than the parent stack
 // records. Past that depth, nesting must keep working and report no parent instead of writing
 // past the stack.
+// parentTaskSet() is deprecated; this checks it until 2.0 makes it internal.
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
 namespace {
 void nestTaskSets(dispenso::ThreadPool& pool, int depth, int& deepest, int& parentsSeen) {
   dispenso::TaskSet tasks(pool);
@@ -1056,6 +1064,38 @@ TEST(TaskSet, NestingDeeperThanParentStack) {
   // Recorded levels report their set as parent; the levels past the stack report none.
   const int recorded = dispenso::detail::ThreadTaskStack::kMaxSize;
   EXPECT_EQ(parentsSeen, recorded);
+}
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+// Outside a task there is no current set: nothing reports canceled, and cancelling does nothing.
+TEST(TaskSet, CurrentTaskFunctionsOutsideTasks) {
+  dispenso::ThreadPool pool(2);
+  dispenso::TaskSet tasks(pool);
+  tasks.cancel();
+  EXPECT_FALSE(dispenso::currentTaskCanceled());
+  dispenso::cancelCurrentTaskSet();
+  tasks.wait();
+  EXPECT_FALSE(dispenso::currentTaskCanceled());
+}
+
+// Inside a queued task, the functions name the set the task was scheduled on.
+TEST(ConcurrentTaskSet, CancelCurrentTaskSetFromTask) {
+  dispenso::ThreadPool pool(2);
+  dispenso::ConcurrentTaskSet tasks(pool);
+  std::atomic<bool> sawCanceled{false};
+  tasks.schedule(
+      [&sawCanceled]() {
+        EXPECT_FALSE(dispenso::currentTaskCanceled());
+        dispenso::cancelCurrentTaskSet();
+        sawCanceled.store(dispenso::currentTaskCanceled());
+      },
+      dispenso::ForceQueuingTag());
+  EXPECT_TRUE(tasks.wait());
+  EXPECT_TRUE(sawCanceled.load());
 }
 
 // wait() resets the set: after a cancel, or after rethrowing a task's exception, tasks scheduled
@@ -1136,7 +1176,7 @@ TEST(TaskSet, WaitKeepsCancelCascadedFromParent) {
   std::atomic<int> childRan{0};
   std::atomic<bool> stillCanceled{false};
   outer.schedule([&]() {
-    dispenso::parentTaskSet()->cancel();
+    dispenso::cancelCurrentTaskSet();
     dispenso::TaskSet inner(pool, dispenso::ParentCascadeCancel::kOn);
     inner.schedule([&childRan]() { childRan.fetch_add(1); });
     inner.wait();
