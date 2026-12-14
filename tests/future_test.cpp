@@ -1142,6 +1142,73 @@ TEST(Future, WhenAnyDoesNotWaitForRunningInputTuple) {
       [](dispenso::Future<int>& a, dispenso::Future<int>& b) { return dispenso::when_any(a, b); });
 }
 
+namespace {
+// A Schedulable that keeps what it is given and runs it only when told: a future built on it stays
+// unstarted, like an input whose executor defers it.
+struct HoldingScheduler {
+  void schedule(dispenso::OnceFunction f) {
+    held.push_back(std::move(f));
+  }
+  void schedule(dispenso::OnceFunction f, dispenso::ForceQueuingTag) {
+    held.push_back(std::move(f));
+  }
+  void runAll() {
+    for (auto& f : held) {
+      f();
+    }
+    held.clear();
+  }
+  std::vector<dispenso::OnceFunction> held;
+};
+} // namespace
+
+// Inputs that nothing will start: the wait runs one of them itself rather than hang.
+TEST(Future, WhenAnyRunsDeferredInputs) {
+  HoldingScheduler holder;
+  std::atomic<int> ran(0);
+  dispenso::Future<int> a([&ran]() { return ++ran; }, holder);
+  dispenso::Future<int> b([&ran]() { return ++ran; }, holder);
+  size_t winner = dispenso::when_any(a, b).get();
+  EXPECT_LT(winner, 2u);
+  EXPECT_GE(ran.load(), 1);
+  holder.runAll();
+  EXPECT_EQ(ran.load(), 2);
+}
+
+// A deferred input beside one that is running: the wait takes the running one, and does not run
+// the deferred input (which here would take long) on the waiting thread.
+TEST(Future, WhenAnyDoesNotRunDeferredInputWhileOneRuns) {
+  dispenso::ThreadPool pool(2);
+  HoldingScheduler holder;
+  std::atomic<bool> slow(true);
+  std::atomic<bool> deferredRan(false);
+  dispenso::Future<int> deferred(
+      [&]() {
+        deferredRan.store(true);
+        while (slow.load()) {
+          std::this_thread::yield();
+        }
+        return 0;
+      },
+      holder);
+  std::atomic<bool> started(false);
+  dispenso::Future<int> running(
+      [&started]() {
+        started.store(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return 1;
+      },
+      pool,
+      std::launch::async);
+  while (!started.load()) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(dispenso::when_any(deferred, running).get(), 1u);
+  EXPECT_FALSE(deferredRan.load());
+  slow.store(false);
+  holder.runAll();
+}
+
 // An input running on the waiting thread itself cannot finish while it waits: inside future a, on
 // a pool with one thread, wait for when_any(a, b) where b is queued behind a. b alone satisfies
 // the wait, so the waiting thread must get to it.
