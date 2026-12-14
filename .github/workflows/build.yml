@@ -5,7 +5,10 @@ on:
     branches: [main]
   # Every PR, not just those targeting main, so that PRs higher in a stack
   # (based on the branch below them) are built before they reach main.
+  # ready_for_review starts the full run when a draft is marked ready (see the
+  # macOS jobs below).
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -177,8 +180,14 @@ jobs:
         working-directory: ./build
         run: ctest --timeout 300 --parallel 4 -LE flaky
 
+  # Hosted macOS runners are scarce: with several PRs building at once, macOS
+  # jobs could wait for hours and then be cancelled. So draft PRs run only one
+  # macOS job (macOS C++20 static, in the matrix above), and these two run on
+  # PRs that are ready for review and on main. A job skipped by its if counts
+  # as passing for required checks, so drafts are not held back.
   build-macos-gcc:
     name: macOS GCC C++14 (ARM64)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -210,6 +219,7 @@ jobs:
   # targets before macOS 11 is no longer built in CI.
   build-macos-intel:
     name: macOS Intel Apple Clang C++17
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
