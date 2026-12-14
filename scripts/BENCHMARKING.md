@@ -313,6 +313,16 @@ to move to `_reference`), not a failure.
 - Build directories should be in `/tmp` (or equivalent) to avoid polluting
   the source tree
 - Taskflow must be available locally (FetchContent fallback requires internet)
+- In `future_patterns_benchmark`, `force_queue:1` queues every pool-chain hop
+  for both APIs. The racing Future benchmarks allow completion before the
+  consumer checks readiness. The pending cases gate the producer until the
+  coroutine registers its continuation or the blocking consumer observes a
+  pending result. The latter releases the gate just before `get()`, so the
+  producer may finish before the call blocks.
+- The libcoro comparison is opt-in: pass `-DBENCHMARK_WITH_LIBCORO=ON` to enable
+  it. It is off by default so benchmark builds do not fetch from GitHub, and it
+  uses a locally installed or `DISPENSO_DEPS_DIR`/`~/dispenso_deps` copy when
+  one is available
 - The benchmark runner automatically collects machine info (CPU, cores, memory)
   and includes it in the JSON output
 - Platform identifiers are auto-detected from machine info when not specified
