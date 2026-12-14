@@ -201,6 +201,8 @@ endif()
 # The vendored headers are never installed under include/dispenso/; see the
 # separate install below.
 list(APPEND _dispenso_install_excludes PATTERN "third-party" EXCLUDE)
+# Headers under detail/private/ are the library's own, included only by its sources.
+list(APPEND _dispenso_install_excludes PATTERN "private" EXCLUDE)
 
 install(DIRECTORY ${CMAKE_CURRENT_LIST_DIR}
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
