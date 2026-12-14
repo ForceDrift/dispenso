@@ -94,6 +94,35 @@
  */
 
 /**
+ * @defgroup group_coroutine Coroutines
+ * @brief C++20 lazy tasks and scheduling helpers
+ *
+ * Coroutine primitives for composing asynchronous work with dispenso thread pools.
+ *
+ * For a named `Future<T>` with a value result, `const auto& value = co_await future;`
+ * borrows the shared result just like `get()`. Keep the future alive while
+ * using the reference. This works even when the value is move-only.
+ * Awaiting a temporary or `std::move(future)` copies the value, so it must
+ * be copyable. Reference and void results keep their `get()` semantics.
+ *
+ * Keep a coroutine suspended on Task, schedule_on or Future alive until it
+ * resumes. A continuation still holds its handle. Task and sync_wait ensure
+ * this automatically. Other coroutine types must provide the same guarantee.
+ *
+ * ### Example: Running a Task
+ * @code
+ * #include <dispenso/coroutine.h>
+ *
+ * dispenso::Task<int> doubleAsync(int value) {
+ *   co_await dispenso::schedule_on(dispenso::globalThreadPool());
+ *   co_return value * 2;
+ * }
+ *
+ * int result = dispenso::sync_wait(doubleAsync(21));
+ * @endcode
+ */
+
+/**
  * @defgroup group_graph Graphs & Pipelines
  * @brief Task graph execution and pipeline processing
  *

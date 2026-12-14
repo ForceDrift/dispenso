@@ -49,7 +49,7 @@ Benefits:
 ## Design Goals
 
 1. **Lazy tasks** - Coroutines don't start until awaited or explicitly spawned
-2. **Inline resumption by default** - Minimize scheduling overhead for compute workloads
+2. **Allow inline resumption** - Minimize scheduling overhead for compute workloads
 3. **Explicit redistribution** - Users can fan out work to the pool when parallelism is needed
 4. **I/O thread isolation** - I/O completions dispatch to compute pool, not inline
 5. **Work stealing compatibility** - Scheduled continuations participate in work stealing
@@ -87,7 +87,7 @@ class Task {
 ```
 
 **Lazy semantics**: Calling a coroutine function returns a `Task` immediately without
-executing any code. Execution begins when the task is awaited.
+executing any code. Execution begins when the task is awaited or detached.
 
 ```cpp
 Task<int> compute() {
@@ -96,20 +96,26 @@ Task<int> compute() {
 }
 
 Task<int> t = compute();  // Nothing printed yet
-int x = co_await t;       // NOW "Starting" is printed
+int x = co_await std::move(t);  // NOW "Starting" is printed
 ```
 
 ### schedule_on
 
-Suspend the current coroutine and resume on a thread pool.
+Both forms submit the continuation as work of the selected pool. The plain
+form may run inline when the pool is busy. `ForceQueuingTag()` forces queuing
+when workers are available. Neither form guarantees a worker thread. A pool
+with no threads runs the continuation on the caller. During resize or
+destruction the thread draining the pool may run it.
 
 ```cpp
 namespace dispenso {
 
 auto schedule_on(ThreadPool& pool) -> /* awaitable */;
+auto schedule_on(ThreadPool& pool, ForceQueuingTag) -> /* awaitable */;
 
 // Convenience: use global thread pool
 auto schedule_on() -> /* awaitable */;
+auto schedule_on(ForceQueuingTag) -> /* awaitable */;
 
 }  // namespace dispenso
 ```
@@ -119,18 +125,19 @@ Usage:
 ```cpp
 Task<void> example() {
     // Running on some thread (maybe main)
-    co_await schedule_on(pool);
-    // Now running on a pool thread
+    co_await schedule_on(pool, ForceQueuingTag());
+    // Running as work of pool
     do_compute_work();
 }
 ```
 
-This is an explicit redistribution point - useful when you want to move execution to
-the pool or yield to allow other work to run.
-
 ### Awaitable Future<T>
 
-Make `dispenso::Future<T>` directly awaitable.
+For a value result, `co_await future` returns the same `const T&` as `get()`.
+Use `const auto&` to borrow even a move-only result and keep the future alive
+while using it. Awaiting a temporary or `std::move(future)` copies the value
+before the awaiter releases its handle. That form requires a copyable value.
+Reference and void results retain their `get()` semantics.
 
 ```cpp
 namespace dispenso {
@@ -157,39 +164,18 @@ Task<int> example() {
 }
 ```
 
-## Resume Policies
+## Resumption and lifetime
 
-Where a coroutine resumes after `co_await` depends on what was awaited:
+After awaiting a Task or Future, a coroutine may continue on the thread that
+completed the work, or on the awaiting thread if the work was already done.
+Do not rely on which thread resumes it. Use `co_await schedule_on(pool)` to
+choose a pool.
 
-| Awaitable | Resume Policy | Rationale |
-|-----------|---------------|-----------|
-| `Future<T>` | Inline | Throughput; completing thread continues |
-| `schedule_on(pool)` | On pool | Explicit redistribution request |
-| `spawn_on(pool, task)` | On pool | Child task runs on pool |
-| I/O operations | On compute pool | Keep I/O thread free |
-
-### Inline Resumption
-
-When a `Future` completes, the thread that completed it directly resumes the
-waiting coroutine. This minimizes overhead:
-
-```
-Pool Thread P1: [runs future work] -> [resumes coroutine] -> [continues coroutine]
-```
-
-No scheduling, no context switch - maximum throughput for compute-bound chains.
-
-### Pool Resumption
-
-When explicit redistribution is needed, the continuation is scheduled as new work:
-
-```
-Thread X: [completes operation] -> [schedules continuation on pool]
-Pool Thread P2: [picks up continuation] -> [resumes coroutine]
-```
-
-This integrates with dispenso's work stealing - if the pool is saturated, the
-scheduling thread may execute the continuation inline (preventing deadlock).
+A coroutine suspended on a Task, schedule_on or Future must remain alive
+until it resumes because a continuation still holds its handle. Task and
+sync_wait ensure this automatically. Other coroutine types must arrange it.
+After `detach()`, any pool and borrowed objects must outlive the task.
+An uncaught exception in a detached task calls `std::terminate()`.
 
 ## Parallelism Primitives
 
@@ -221,8 +207,8 @@ Task<void> parallel_work() {
     // Both running concurrently on pool threads
 
     // Fan in: await results
-    int result_a = co_await a;
-    int result_b = co_await b;
+    int result_a = co_await std::move(a);
+    int result_b = co_await std::move(b);
 
     co_return;
 }
@@ -372,7 +358,21 @@ Task<void> caller() {
 }
 ```
 
-## Cancellation (Future Consideration)
+## Future work
+
+### Moving a uniquely owned Future result
+
+A future release could move a value from an rvalue Future when the awaiter
+holds the only reference. One acquire load of the reference count can establish
+uniqueness. Without weak references, no other handle can then be created.
+If the result is shared, copy a copyable value and report an explicit error
+for a move-only value. Never move from a shared result.
+
+To make that test reliable, the awaiter must take over the reference held by
+the `then()` callback instead of retaining a second reference. Otherwise the
+callback can keep the count above one while resuming the coroutine.
+
+### Cancellation
 
 Potential integration with `std::stop_token` for cooperative cancellation:
 
@@ -404,18 +404,18 @@ Coroutine frames are typically heap-allocated. For performance-critical code:
 ### Symmetric Transfer
 
 C++20 supports symmetric transfer via `await_suspend` returning a `coroutine_handle<>`.
-This allows direct transfer between coroutines without growing the call stack:
+This lets the compiler optimize the transfer as a tail call.
 
 ```cpp
 auto await_suspend(std::coroutine_handle<> h) -> std::coroutine_handle<> {
     // Instead of: h.resume(); return;
     // Return the handle to transfer to:
-    return continuation_;  // Direct transfer, no stack growth
+    return continuation_;
 }
 ```
 
-We should use symmetric transfer where applicable to prevent stack overflow in
-deep coroutine chains.
+The compiler may still use stack space per await, especially in unoptimized
+builds. Safe chain depth depends on the build and the available thread stack.
 
 ### Comparison with std::execution::par
 
@@ -471,7 +471,7 @@ Each component should have tests for:
 
 1. **Basic functionality** - Happy path execution
 2. **Exception propagation** - Errors caught at await point
-3. **Cancellation** - Coroutine destroyed before completion
+3. **Cancellation (future work)** - Cooperative cancellation before destruction
 4. **Thread safety** - Concurrent await, spawn, etc.
 5. **Work stealing interaction** - Behavior under pool saturation
 6. **Nested coroutines** - Coroutines spawning coroutines
@@ -522,7 +522,7 @@ We surveyed existing C++ coroutine libraries to inform our design decisions.
 **From cppcoro (Lewis Baker - designer of C++ coroutines):**
 
 1. **Lazy Task semantics** - `initial_suspend()` returns `suspend_always`
-2. **Symmetric transfer** - `await_suspend` returns `coroutine_handle<>` for stack-safe chaining
+2. **Symmetric transfer** - `await_suspend` returns `coroutine_handle<>` to enable tail calls
 3. **final_awaitable pattern** - Continuation chaining without scheduler overhead
 
 ```cpp
@@ -531,7 +531,7 @@ struct final_awaitable {
     bool await_ready() const noexcept { return false; }
 
     std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> h) noexcept {
-        // Symmetric transfer to continuation - no stack growth
+        // Symmetric transfer to continuation
         return h.promise().m_continuation;
     }
 
@@ -571,7 +571,7 @@ Each component should have tests for:
 
 1. **Basic functionality** - Happy path execution
 2. **Exception propagation** - Errors caught at await point
-3. **Cancellation** - Coroutine destroyed before completion
+3. **Cancellation (future work)** - Cooperative cancellation before destruction
 4. **Thread safety** - Concurrent await, spawn, etc.
 5. **Work stealing interaction** - Behavior under pool saturation
 6. **Nested coroutines** - Coroutines spawning coroutines
@@ -653,11 +653,12 @@ BENCHMARK(BM_FanOutFanIn)->Range(8, 8192);
 Primitives in implementation order. Check off as completed.
 
 ### Phase 1: Core Primitives
-- [ ] `Task<T>` (lazy coroutine type)
-- [ ] `Task<void>` specialization
-- [ ] `schedule_on(ThreadPool&)`
-- [ ] `sync_wait(Task<T>)`
-- [ ] Awaitable `Future<T>`
+- [x] `Task<T>` (lazy coroutine type)
+- [x] `Task<void>` specialization
+- [x] `schedule_on(ThreadPool&)`
+- [x] `sync_wait(Task<T>)`
+- [x] Awaitable `Future<T>`
+- [ ]  Generator<T> and Generator<void> (optional)
 
 ### Phase 2: Parallelism Combinators
 - [ ] `spawn_on(ThreadPool&, Task<T>)`
@@ -671,10 +672,11 @@ Primitives in implementation order. Check off as completed.
 - [ ] Linux epoll fallback
 - [ ] macOS kqueue backend
 - [ ] Windows IOCP backend
+- [ ] Interleaved Batching
 - [ ] `read_file` / `write_file`
 
 ### Testing & Benchmarks
-- [ ] Unit tests for all Phase 1 primitives
+- [x] Unit tests for all Phase 1 primitives (excluding optional Generator)
 - [ ] Unit tests for all Phase 2 combinators
 - [ ] Benchmark: Task creation/destruction
 - [ ] Benchmark: Sequential await chain
@@ -683,3 +685,4 @@ Primitives in implementation order. Check off as completed.
 - [ ] Benchmark: Comparison vs cppcoro
 - [ ] Benchmark: Comparison vs libcoro
 - [ ] Benchmark: Comparison vs libfork
+- [ ] Benchmark: folly
