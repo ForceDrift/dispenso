@@ -755,7 +755,10 @@ jobs:
         run: cmake --build . --parallel 4
       - name: Test (stable tests)
         working-directory: ./build
-        run: ctest --timeout 300 --parallel 4 -LE flaky
+        # GreedyFor.AvoidOverflow2 runs a loop of 2^31 iterations, which in this unoptimized,
+        # instrumented build can run past the 300 s timeout. It runs in every other job,
+        # including the 32-bit and 64-bit ones, which is where the overflow it tests matters.
+        run: ctest --timeout 300 --parallel 4 -LE flaky -E '^GreedyFor\.AvoidOverflow2$'
       - name: Test (TimedTask, with retries)
         working-directory: ./build
         run: ctest --timeout 300 -L flaky -R "^TimedTaskTest\." --repeat until-pass:5

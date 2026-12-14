@@ -109,8 +109,10 @@ void runNestedHelp(int depth) {
   // Caller owns the last owner range (slot 1), as parallel_for's caller outside the pool does.
   ASSERT_TRUE(ForkJoinAccess::tryForkJoin(pool, 2, 2, 1, &NestedHelp::outerSlot, &h));
   EXPECT_EQ(h.lastSlot1Runs.load(), 1) << "depth " << depth;
-  EXPECT_TRUE(h.lastSlot1RanOnCaller.load()) << "depth " << depth;
 #if defined(DISPENSO_NESTED_HELP_STRICT)
+  // The caller helped with the innermost job. Helping is not promised: a slow caller (under
+  // emulation, say) can find that the pool's thread took slot 1 after finishing slot 0.
+  EXPECT_TRUE(h.lastSlot1RanOnCaller.load()) << "depth " << depth;
   // The two slots of the last job ran at the same time, not one after the other.
   EXPECT_TRUE(h.slotStart[1] < h.slotEnd[0] && h.slotStart[0] < h.slotEnd[1])
       << "depth " << depth << ": slot 1 started "
