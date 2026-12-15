@@ -522,7 +522,7 @@ bool TaskSet::waitSlow() {
   // progress could be made without stealing.
 
   // First drain our own producer token (work we enqueued), if we ever enqueued any.
-  if (hasToken_) {
+  if (owner().hasToken) {
     while (pool_.tryExecuteNextFromProducerToken(token())) {
     }
   }
@@ -534,8 +534,9 @@ bool TaskSet::waitSlow() {
   // enclosing this one, and running them here would nest their work inside our wait.
   int64_t& floor = detail::wsPopFloor();
   const int64_t savedFloor = floor;
-  if (wsMark_ != kNoMark) {
-    floor = detail::PerPoolPerThreadInfo::ringIndex(&pool_) == wsMarkRing_ ? wsMark_ : INT64_MAX;
+  if (owner().wsMark != kNoMark) {
+    floor = detail::PerPoolPerThreadInfo::ringIndex(&pool_) == owner().wsMarkRing ? owner().wsMark
+                                                                                  : INT64_MAX;
     floor = std::max(floor, savedFloor);
   }
   // Rounds that find nothing back off (up to 4 << 6 pauses before each yield), so a
@@ -570,7 +571,7 @@ bool TaskSet::waitSlow() {
     }
   }
   floor = savedFloor;
-  wsMark_ = kNoMark;
+  owner().wsMark = kNoMark;
 
   return testAndResetException();
 }
@@ -578,7 +579,7 @@ bool TaskSet::waitSlow() {
 bool TaskSet::tryWait(size_t maxToExecute) {
   ssize_t maxToExe = static_cast<ssize_t>(maxToExecute);
   while (outstanding() && maxToExe) {
-    if (hasToken_ && pool_.tryExecuteNextFromProducerToken(token())) {
+    if (owner().hasToken && pool_.tryExecuteNextFromProducerToken(token())) {
       --maxToExe;
     } else {
       break;
@@ -591,13 +592,13 @@ bool TaskSet::tryWait(size_t maxToExecute) {
 
   // This set's tasks in its owner's deque, newest first and no lower than its first push (as
   // in waitSlow); only the owner thread can pop them.
-  if (wsMark_ != kNoMark && maxToExe &&
-      detail::PerPoolPerThreadInfo::ringIndex(&pool_) == wsMarkRing_) {
+  if (owner().wsMark != kNoMark && maxToExe &&
+      detail::PerPoolPerThreadInfo::ringIndex(&pool_) == owner().wsMarkRing) {
     if (detail::WsJob* ws = pool_.sharedWs_.load(std::memory_order_acquire)) {
-      const size_t own = static_cast<size_t>(wsMarkRing_);
+      const size_t own = static_cast<size_t>(owner().wsMarkRing);
       int64_t& floor = detail::wsPopFloor();
       const int64_t savedFloor = floor;
-      floor = std::max(wsMark_, savedFloor);
+      floor = std::max(owner().wsMark, savedFloor);
       while (own < ws->numRecords && outstanding() && maxToExe) {
         detail::WsTask* t = ws->popOwnAbove(own, floor);
         if (t == nullptr) {
@@ -625,7 +626,7 @@ bool TaskSet::tryWait(size_t maxToExecute) {
     return false;
   }
 
-  wsMark_ = kNoMark;
+  owner().wsMark = kNoMark;
   return !testAndResetException();
 }
 

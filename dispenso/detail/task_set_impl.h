@@ -109,13 +109,55 @@ class ParentTaskSetScope {
 // Equality and differences are what matter, and pushed - done is 0 exactly when every pushed task
 // has finished.
 using TaskCount = size_t;
+
+// A TaskSet's owner-only state, kept in the slack of its counters' first line, which only the
+// owner writes (a ConcurrentTaskSet leaves it unused).
+struct TaskSetOwnerState {
+  // The owner deque position of the set's first push since its last wait (INT64_MIN: none).
+  int64_t wsMark = INT64_MIN;
+  // Before the next wait, only this deque can use the single-writer completion count.
+  int32_t wsMarkRing = -1;
+  bool hasToken = false;
+  // The producer token for the set's tasks in the pool's queue, made on first use.
+  alignas(moodycamel::ProducerToken) unsigned char tokenStorage[sizeof(moodycamel::ProducerToken)];
+};
+
 struct DISPENSO_INTERFERENCE_ALIGNED TaskSetCounters {
   std::atomic<TaskCount> pushed{0};
   mutable std::atomic<TaskCount> doneSeen{0};
   // A TaskSet's tasks finished on its owner's thread, counted by the owner
   // alone with plain stores; only tasks other threads finish take a read-modify-write (completed).
   std::atomic<TaskCount> ownDone{0};
+  TaskSetOwnerState owner;
   alignas(kDestructiveInterferenceSize) std::atomic<TaskCount> completed{0};
+};
+static_assert(
+    sizeof(TaskSetCounters) == 2 * kDestructiveInterferenceSize,
+    "the owner state must fit the slack of the counters' first line");
+
+// A one-byte lock for short, rarely contended critical sections (a set's list of cascading
+// children, which only ParentCascadeCancel::kOn uses). std::mutex is 40 bytes on glibc, which kept
+// a task set's state from fitting one line.
+class ByteLock {
+ public:
+  void lock() {
+    int spins = 0;
+    while (locked_.exchange(true, std::memory_order_acquire)) {
+      while (locked_.load(std::memory_order_relaxed)) {
+        if (++spins < 64) {
+          cpuRelax();
+        } else {
+          std::this_thread::yield();
+        }
+      }
+    }
+  }
+  void unlock() {
+    locked_.store(false, std::memory_order_release);
+  }
+
+ private:
+  std::atomic<bool> locked_{false};
 };
 
 // pushed - done as a signed count of outstanding tasks (see TaskSetCounters): exact across a
@@ -128,7 +170,8 @@ inline ssize_t countDifference(TaskCount pushed, TaskCount done) {
 // from a small cache. Every thread scheduling through the set writes them, and the L2 streamer
 // prefetches within a 4K block: in the set's own block they would drag the lines schedule() reads
 // (the pool, the cancel flag) into every writer's cache. (A TaskSet has one producer at a time and
-// keeps its counters inline, as does every set under DISPENSO_NO_REGION_ISOLATION.)
+// keeps its counters in the object, after the base's line, as does a ConcurrentTaskSet under
+// DISPENSO_NO_REGION_ISOLATION.)
 DISPENSO_DLL_ACCESS TaskSetCounters* acquireTaskSetCounters();
 DISPENSO_DLL_ACCESS void releaseTaskSetCounters(TaskSetCounters* counters);
 } // namespace detail
@@ -147,7 +190,7 @@ class TaskSetBase {
       ThreadPool& p,
       ParentCascadeCancel registerForParentCancel = ParentCascadeCancel::kOff,
       ssize_t stealingLoadMultiplier = 4)
-      : TaskSetBase(p, registerForParentCancel, stealingLoadMultiplier, false) {}
+      : TaskSetBase(p, registerForParentCancel, stealingLoadMultiplier, nullptr) {}
 
   TaskSetBase(TaskSetBase&& other) = delete;
   TaskSetBase& operator=(TaskSetBase&& other) = delete;
@@ -158,20 +201,20 @@ class TaskSetBase {
 #else
   static constexpr bool kIsolateCounters = true;
 #endif // DISPENSO_NO_REGION_ISOLATION
-  // countersOnOwnPage: keep the counters in an isolation block of their own (see
-  // acquireTaskSetCounters), unless DISPENSO_NO_REGION_ISOLATION is defined.
+  // inlineCounters: counters the derived set keeps in its own object (constructed after this base,
+  // and not used until then); nullptr takes them from an isolation block of their own (see
+  // acquireTaskSetCounters).
   TaskSetBase(
       ThreadPool& p,
       ParentCascadeCancel registerForParentCancel,
       ssize_t stealingLoadMultiplier,
-      bool countersOnOwnPage,
+      detail::TaskSetCounters* inlineCounters,
       TaskCost cost = TaskCost::kHeavy)
-      : counters_(
-            countersOnOwnPage && kIsolateCounters ? detail::acquireTaskSetCounters()
-                                                  : &inlineCounters_),
+      : counters_(inlineCounters != nullptr ? inlineCounters : detail::acquireTaskSetCounters()),
         pool_(p),
         taskSetLoadFactor_(stealingLoadMultiplier * p.numThreads()),
-        cost_(cost) {
+        cost_(cost),
+        ownsCounters_(inlineCounters == nullptr) {
 #if defined DISPENSO_DEBUG
     assert(stealingLoadMultiplier > 0);
     pool_.outstandingTaskSets_.fetch_add(1, std::memory_order_acquire);
@@ -242,7 +285,7 @@ class TaskSetBase {
     if (parent_) {
       parent_->unregisterChild(this);
     }
-    if (counters_ != &inlineCounters_) {
+    if (ownsCounters_) {
       detail::releaseTaskSetCounters(counters_);
     }
   }
@@ -609,7 +652,7 @@ class TaskSetBase {
   bool testAndResetException();
 
   void registerChild(TaskSetBase* child) DISPENSO_NO_THREAD_SAFETY_ANALYSIS {
-    std::lock_guard<std::mutex> lk(mtx_);
+    std::lock_guard<detail::ByteLock> lk(lock_);
 
     child->prev_ = tail_;
     child->next_ = nullptr;
@@ -622,7 +665,7 @@ class TaskSetBase {
   }
 
   void unregisterChild(TaskSetBase* child) DISPENSO_NO_THREAD_SAFETY_ANALYSIS {
-    std::lock_guard<std::mutex> lk(mtx_);
+    std::lock_guard<detail::ByteLock> lk(lock_);
 
     if (child->prev_) {
       child->prev_->next_ = child->next_;
@@ -641,7 +684,7 @@ class TaskSetBase {
   }
 
   void cancelChildren() DISPENSO_NO_THREAD_SAFETY_ANALYSIS {
-    std::lock_guard<std::mutex> lk(mtx_);
+    std::lock_guard<detail::ByteLock> lk(lock_);
 
     auto* node = head_;
     while (node) {
@@ -663,26 +706,27 @@ class TaskSetBase {
   std::atomic<bool> canceled_{false};
   // A ConcurrentTaskSet's cost hint; unused by a TaskSet.
   const TaskCost cost_;
+  // Whether counters_ came from acquireTaskSetCounters (else the derived set holds them).
+  const bool ownsCounters_;
   // Always present to ensure stable ABI layout regardless of __cpp_exceptions.
-  enum ExceptionState { kUnset, kSetting, kSet };
+  enum ExceptionState : uint8_t { kUnset, kSetting, kSet };
   std::atomic<ExceptionState> guardException_{kUnset};
+
+  // The rest is cold: written only on an exception or for cascading cancellation, which is opt-in.
+  // It shares the line so the whole base is one line; nothing here is written while tasks run
+  // unless one throws or the set is canceled.
   std::exception_ptr exception_;
 
   TaskSetBase* parent_;
 
-  // This mutex guards modifications/use of the intusive linked list between head_ and tail_
-  std::mutex mtx_;
+  // Guards the intrusive list of cascading children between head_ and tail_.
+  detail::ByteLock lock_;
   TaskSetBase* head_{nullptr};
   TaskSetBase* tail_{nullptr};
 
   // prev_ and next_ are links in our *parent's* intrusive linked list.
   TaskSetBase* prev_{nullptr};
   TaskSetBase* next_{nullptr};
-
-  // Tasks scheduled through this set and tasks finished (outstanding() is the difference): inline
-  // for a TaskSet, in an isolation block of their own for a ConcurrentTaskSet (see
-  // acquireTaskSetCounters).
-  detail::TaskSetCounters inlineCounters_;
 
   friend struct detail::ForkJoinAccess;
 };
