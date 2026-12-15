@@ -481,6 +481,8 @@ class TaskSetBase {
   template <bool kSingleProducer, typename Generator>
   DISPENSO_NOINLINE void
   enqueueBulkChunk(size_t base, size_t n, Generator& gen, moodycamel::ProducerToken* token) {
+    // Typed: chunks here are small and their tasks often tiny, so an indirect call per task
+    // shows (the ring and placed paths below take the erased maker).
     publishCounted<kSingleProducer>(n, [&](size_t& published) {
       pool_.scheduleBulkEnqueue(
           n,
@@ -493,12 +495,44 @@ class TaskSetBase {
   // As enqueueBulkChunk, through the pool's placed path.
   template <bool kSingleProducer, typename Generator>
   DISPENSO_NOINLINE void placeBulkChunk(size_t base, size_t n, Generator& gen) {
-    publishCounted<kSingleProducer>(n, [&](size_t& published) {
-      pool_.template scheduleBulkImpl<true>(
-          n,
-          [this, &gen, base](size_t j) { return packageTaskNoIncrement(gen(base + j)); },
-          &published);
-    });
+    const TaskGenCtx<Generator> ctx{this, &gen, base};
+    placeBulkErased<kSingleProducer>(n, ErasedTaskGen{&makeErasedTask<Generator>, &ctx});
+  }
+
+  // The pool's bulk paths take tasks from this one generator type, so they are compiled once per
+  // kSingleProducer rather than once per body: it builds task j's OnceFunction through a pointer
+  // to a typed thunk. The task itself stays typed (its OnceFunction holds the concrete callable,
+  // so the body inlines inside it as before); scheduling pays one indirect call per task, beside
+  // the OnceFunction it builds anyway.
+  struct ErasedTaskGen {
+    OnceFunction (*make)(const void* ctx, size_t j);
+    const void* ctx;
+    OnceFunction operator()(size_t j) const {
+      return make(ctx, j);
+    }
+  };
+  template <typename Generator>
+  struct TaskGenCtx {
+    TaskSetBase* set;
+    Generator* gen;
+    size_t base;
+  };
+  template <typename Generator>
+  static OnceFunction makeErasedTask(const void* ctx, size_t j) {
+    const auto* c = static_cast<const TaskGenCtx<Generator>*>(ctx);
+    return OnceFunction(c->set->packageTaskNoIncrement((*c->gen)(c->base + j)));
+  }
+
+  template <bool kSingleProducer>
+  void placeBulkErased(size_t n, ErasedTaskGen gen) {
+    publishCounted<kSingleProducer>(
+        n, [&](size_t& published) { pool_.template scheduleBulkImpl<true>(n, gen, &published); });
+  }
+  template <bool kSingleProducer>
+  DISPENSO_NOINLINE void
+  ringBulkErased(size_t n, ErasedTaskGen gen, moodycamel::ProducerToken* token) {
+    publishCounted<kSingleProducer>(
+        n, [&](size_t& published) { pool_.scheduleBulkToRings(n, gen, token, &published); });
   }
 
   template <bool kSingleProducer, typename Generator>
@@ -519,13 +553,9 @@ class TaskSetBase {
         pool_.numRings_.load(std::memory_order_relaxed) >= count &&
         !detail::PerPoolPerThreadInfo::isPoolRecursive(&pool_) &&
         !outstandingOver(taskSetLoadFactor_)) {
-      publishCounted<kSingleProducer>(count, [&](size_t& published) {
-        pool_.scheduleBulkToRings(
-            count,
-            [this, &gen](size_t j) { return packageTaskNoIncrement(gen(j)); },
-            token,
-            &published);
-      });
+      const TaskGenCtx<std::remove_reference_t<Generator>> ctx{this, &gen, 0};
+      ringBulkErased<kSingleProducer>(
+          count, ErasedTaskGen{&makeErasedTask<std::remove_reference_t<Generator>>, &ctx}, token);
       return;
     }
 
