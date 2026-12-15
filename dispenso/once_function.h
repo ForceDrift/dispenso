@@ -46,6 +46,10 @@ class FutureImplBase;
  * A class fullfilling the void() signature, and operator() must be called exactly once for valid
  * <code>OnceFunction</code>s.  This class can be much more efficient than std::function for type
  * erasing functors without too much state (currently 56 bytes inline buffer).
+ * @note A functor is stored inline only if it fits and it is trivially copyable or its move
+ * constructor is noexcept; otherwise it is stored in a separately allocated buffer, which costs an
+ * allocation and a free per function. Lambdas get a noexcept move constructor when all their
+ * captures have one; a hand-written functor should declare its move constructor noexcept.
  * @note The wrapped type-erased functor in OnceFunction is *not* deleted upon destruction, but
  * rather when operator() is called.  It is the user's responsibility to ensure that operator() is
  * called.

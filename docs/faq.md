@@ -119,6 +119,16 @@ either; when a buffer is full or empty they return false at once, so decide what
 does then (skip the item, or try again on its next callback). A pool suited to real-time use is on
 the roadmap.
 
+## Why does my functor make OnceFunction allocate?
+
+`OnceFunction` stores a functor in its own 56-byte buffer only if the functor fits and is trivially
+copyable or has a `noexcept` move constructor; otherwise it allocates a separate buffer, which costs
+an allocation and a free per function (on a Xeon, 23 ns instead of 10 ns to construct, move and run
+a small functor). A functor whose move could throw can't be moved safely out of the inline buffer,
+the same rule `std::move_only_function` follows. Lambdas get a `noexcept` move constructor when all
+their captures have one, so most code is unaffected; a hand-written functor class should declare its
+move constructor `noexcept` (or leave it implicit).
+
 ## How do I migrate from OpenMP / TBB?
 
 - **[Migrating from TBB](migrating_from_tbb.md)** — API mappings, thread pool differences, common porting patterns

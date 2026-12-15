@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+#include <array>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -51,8 +52,10 @@ class FuncConsumer {
   std::deque<Func> funcs_;
 };
 
-// Foo's move constructor may throw, so OnceFunction stores it out of line; FooNothrowMove is stored
-// inline and moved with its move constructor.
+// Foo's move constructor may throw, so OnceFunction stores it out of line, at the cost of an
+// allocation and a free per function; FooNothrowMove is stored inline and moved with its move
+// constructor. Lambdas are noexcept-movable when their captures are, so the lambda case below is
+// stored inline too: a hand-written functor should declare its move constructor noexcept.
 template <size_t kSize, bool kNothrowMove = false>
 struct Foo {
   Foo() {
@@ -145,6 +148,20 @@ void BM_queue_once_function_nothrow_move(benchmark::State& state) {
   }
 }
 
+// A lambda capturing kSize bytes, as most scheduled work is written.
+template <size_t kSize>
+void BM_queue_once_function_lambda(benchmark::State& state) {
+  FuncConsumer<dispenso::OnceFunction> consumer;
+  for (auto UNUSED_VAR : state) {
+    for (int i = 0; i < kMediumLoopLen; ++i) {
+      std::array<uint32_t, kSize / 4> buf{};
+      buf[0] = static_cast<uint32_t>(i);
+      consumer.add([buf]() mutable { benchmark::DoNotOptimize(++buf[0]); });
+    }
+    consumer.consumeAll();
+  }
+}
+
 BENCHMARK_TEMPLATE(BM_move_std_function, kSmallSize);
 BENCHMARK_TEMPLATE(BM_move_once_function, kSmallSize);
 BENCHMARK_TEMPLATE(BM_move_once_function_nothrow_move, kSmallSize);
@@ -159,6 +176,7 @@ BENCHMARK_TEMPLATE(BM_queue_inline_function, kSmallSize);
 BENCHMARK_TEMPLATE(BM_queue_std_function, kSmallSize);
 BENCHMARK_TEMPLATE(BM_queue_once_function, kSmallSize);
 BENCHMARK_TEMPLATE(BM_queue_once_function_nothrow_move, kSmallSize);
+BENCHMARK_TEMPLATE(BM_queue_once_function_lambda, kSmallSize);
 
 BENCHMARK_TEMPLATE(BM_queue_inline_function, kLargeSize);
 BENCHMARK_TEMPLATE(BM_queue_std_function, kLargeSize);
