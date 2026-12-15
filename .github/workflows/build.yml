@@ -5,10 +5,11 @@ on:
     branches: [main]
   # Every PR, not just those targeting main, so that PRs higher in a stack
   # (based on the branch below them) are built before they reach main.
-  # ready_for_review starts the full run when a draft is marked ready (see the
-  # macOS jobs below).
+  # labeled lets the ci:macos-all label add the macOS jobs below to a PR (any
+  # label reruns the workflow; labels are rare here). Marking a draft ready
+  # runs nothing new: drafts and ready PRs run the same jobs.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
@@ -189,14 +190,17 @@ jobs:
         working-directory: ./build
         run: ctest --timeout 300 --parallel 4 -LE flaky
 
-  # Hosted macOS runners are scarce: with several PRs building at once, macOS
-  # jobs could wait for hours and then be cancelled. So draft PRs run only one
-  # macOS job (macOS C++20 static, in the matrix above), and these two run on
-  # PRs that are ready for review and on main. A job skipped by its if counts
-  # as passing for required checks, so drafts are not held back.
+  # Hosted macOS runners are scarce: the free plan runs 5 macOS jobs at once
+  # across the whole organization (paid plans short of Enterprise run no more),
+  # so with several PRs building, macOS jobs waited for hours and some were
+  # cancelled. So PRs run one macOS job (macOS C++20 static, in the matrix
+  # above), and these two run on main, where every merged commit gets them, and
+  # on PRs labeled ci:macos-all (for changes to platform code: CpuSet, thread
+  # ids and priorities, futexes and other OS waits, the build). A job skipped by
+  # its if counts as passing for required checks.
   build-macos-gcc:
     name: macOS GCC C++14 (ARM64)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos-all')
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -228,7 +232,7 @@ jobs:
   # targets before macOS 11 is no longer built in CI.
   build-macos-intel:
     name: macOS Intel Apple Clang C++17
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos-all')
     runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
