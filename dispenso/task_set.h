@@ -49,6 +49,7 @@ enum class TaskCost { kLightweight, kHeavy };
 
 #include <dispenso/detail/task_set_impl.h>
 #include <dispenso/detail/ws_job.h>
+#include <dispenso/small_buffer_allocator.h>
 
 namespace dispenso {
 namespace detail {
@@ -82,7 +83,7 @@ class TaskSet : public TaskSetBase {
       ThreadPool& p,
       ParentCascadeCancel registerForParentCancel,
       ssize_t stealingLoadMultiplier = kDefaultStealingMultiplier)
-      : TaskSetBase(p, registerForParentCancel, stealingLoadMultiplier, &inlineCounters_) {}
+      : TaskSetBase(p, registerForParentCancel, stealingLoadMultiplier, newCounters()) {}
 
   /** Construct a TaskSet with default options. @param p The backing pool. */
   TaskSet(ThreadPool& p) : TaskSet(p, ParentCascadeCancel::kOff, kDefaultStealingMultiplier) {}
@@ -248,6 +249,8 @@ class TaskSet : public TaskSetBase {
     if (owner().hasToken) {
       token().~ProducerToken();
     }
+    counters_->~TaskSetCounters();
+    detail::deallocSmallOrLarge<sizeof(detail::TaskSetCounters)>(counters_);
   }
 
  private:
@@ -334,10 +337,23 @@ class TaskSet : public TaskSetBase {
 
   static constexpr int64_t kNoMark = INT64_MIN;
 
+  // The counters, in a small buffer of their own: the set itself is then one line on its owner's
+  // stack, and the line other threads write (completed) is not next to the caller's data. Blocks
+  // are aligned to their size, so the counters' two lines never share a line pair with another
+  // block. Everything reaches the counters through counters_, as before, so nothing pays an extra
+  // load; making and freeing the block is a pop and a push on the thread's buffer cache.
+  static detail::TaskSetCounters* newCounters() {
+    static_assert(
+        detail::kIsValidSmallBufferSize<sizeof(detail::TaskSetCounters)>,
+        "the counters must be a small-buffer size");
+    return new (detail::allocSmallOrLarge<sizeof(detail::TaskSetCounters)>())
+        detail::TaskSetCounters();
+  }
+
   // The owner-only state (the work-stealing mark, the producer token), in the slack of the
   // counters' first line, which only the owner writes.
   detail::TaskSetOwnerState& owner() {
-    return inlineCounters_.owner;
+    return counters_->owner;
   }
 
   // The producer token for this set's tasks in the pool's queue, made the first time a task is
@@ -351,9 +367,6 @@ class TaskSet : public TaskSetBase {
     }
     return *reinterpret_cast<moodycamel::ProducerToken*>(own.tokenStorage);
   }
-
-  // This set's counters (see TaskSetBase::counters_), after the base's line.
-  detail::TaskSetCounters inlineCounters_;
 
   template <typename Result>
   friend class detail::FutureBase;
