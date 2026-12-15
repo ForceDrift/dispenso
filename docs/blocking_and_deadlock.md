@@ -64,3 +64,19 @@ few less so, and how to avoid them.
   condition variable, a `CompletionEvent`, a `std::future`, I/O or a sleep runs nothing else until
   it wakes. A few are fine; if many tasks block at once, use a pool sized for them, or a separate
   pool for the blocking work.
+
+## Stack use of nested waits
+
+A thread that waits runs the work it waits for on its own stack, on top of the frame that is
+waiting. Nested parallelism therefore nests stack frames: a task that creates a `TaskSet`,
+schedules into it and waits, inside a task of another set that does the same, keeps every level's
+frames (and each level's set, which lives on the stack) until the innermost work finishes. Each
+level costs dispenso's own frames, under 2 KB on x86-64, plus the frames of your code at that
+level. Twenty nested levels of waiting task sets run on 40 KB thread stacks on x86-64 with GCC.
+
+Default thread stacks are far larger (8 MB with glibc, 512 KB for macOS secondary threads, 1 MB on
+Windows), so this matters mostly with musl, whose default thread stack is 128 KB, in programs
+that shrink their stacks, or with deep recursion. For deep recursive parallelism prefer one level
+of waiting over a recursive wait at every level: `ConcurrentTaskSet` lets tasks schedule more work
+into the same set, so the caller waits once.
+Pool threads take the platform's default stack size; dispenso has no option to change it yet.

@@ -93,6 +93,15 @@ jobs:
       - name: Test
         working-directory: ./build
         run: ctest --timeout 300 --parallel 4 -LE flaky --build-config Release
+      # Nested task-set waits on small thread stacks (glibc threads take the stack size from
+      # ulimit -s): 20 nested waiting sets need about 40 KB on x86-64 since 1.8, so 64 KB leaves
+      # room, and a change that makes the sets or the wait frames much bigger fails here.
+      - name: Nested waits on 64 KB thread stacks
+        if: matrix.name == 'Linux GCC C++14'
+        working-directory: ./build
+        run: |
+          ulimit -s 64
+          ./bin/task_set_test --gtest_filter='TaskSet.Recursive:TaskSet.CascadingMany'
 
   #############################################################################
   # Architecture-specific builds
