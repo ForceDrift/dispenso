@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 
 #include <dispenso/platform.h>
@@ -119,6 +120,70 @@ inline bool hasInvariantTimestamp() {
 }
 
 #endif // ARCH
+
+// The clock for spin windows, time budgets and rate estimates: the timestamp counter when it is
+// usable (timestampTicksPerNs() > 0), else std::chrono::steady_clock in nanoseconds. Readings are
+// in ticks of whichever it uses; convert durations with fromNs() and toNs().
+class FastClock {
+ public:
+  // Whether readings come from the timestamp counter.
+  static bool usesCounter() {
+    return counter();
+  }
+
+  // Ticks per nanosecond: the counter's measured rate, or 1 for steady_clock.
+  static double ticksPerNs() {
+    static const double rate = measuredRate() > 0.0 ? measuredRate() : 1.0;
+    return rate;
+  }
+
+  // Unordered read (see timestampRelaxed): for spin windows, budgets and moving averages.
+  static uint64_t now() {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+    if (counter()) {
+      return timestampRelaxed();
+    }
+#endif // DISPENSO_HAS_TIMESTAMP
+    return steadyNs();
+  }
+
+  // Serializing read (see timestamp): for timing a stretch of work, where reordering would bias
+  // the measurement.
+  static uint64_t nowSerialized() {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+    if (counter()) {
+      return timestamp();
+    }
+#endif // DISPENSO_HAS_TIMESTAMP
+    return steadyNs();
+  }
+
+  static uint64_t fromNs(uint64_t ns) {
+    return static_cast<uint64_t>(static_cast<double>(ns) * ticksPerNs());
+  }
+
+  static uint64_t toNs(uint64_t ticks) {
+    return static_cast<uint64_t>(static_cast<double>(ticks) / ticksPerNs());
+  }
+
+ private:
+  static double measuredRate() {
+#if defined(DISPENSO_HAS_TIMESTAMP)
+    return timestampTicksPerNs();
+#else
+    return 0.0;
+#endif // DISPENSO_HAS_TIMESTAMP
+  }
+  static bool counter() {
+    static const bool c = measuredRate() > 0.0;
+    return c;
+  }
+  static uint64_t steadyNs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+  }
+};
 
 } // namespace detail
 } // namespace dispenso

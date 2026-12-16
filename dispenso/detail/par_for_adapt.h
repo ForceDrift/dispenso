@@ -44,7 +44,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <iterator>
 #include <new>
@@ -110,7 +109,6 @@ struct AdaptJob {
   // Units per claim before the stripe has a rate.
   uint32_t firstGrain;
   float quantumTicks;
-  bool useTimestamp;
   AdaptStripe* stripes;
   // topo->leafCapacity registration entries per leaf: the slots running on it (-1 = empty).
   std::atomic<int32_t>* members;
@@ -126,17 +124,6 @@ struct AdaptJob {
 
   float rateOr(float rate) const {
     return rate > 0.0f ? rate : jobRate.load(std::memory_order_relaxed);
-  }
-
-  uint64_t now() const {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-    if (useTimestamp) {
-      return timestamp();
-    }
-#endif // DISPENSO_HAS_TIMESTAMP
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                     std::chrono::steady_clock::now().time_since_epoch())
-                                     .count());
   }
 
   // The first iteration of unit u, or end for u == numUnits. Unit numUnits starts past a short last
@@ -172,11 +159,11 @@ struct AdaptJob {
       if (!st.range.compare_exchange_weak(w, adaptPack(e, end), std::memory_order_relaxed)) {
         continue;
       }
-      uint64_t t0 = now();
+      uint64_t t0 = FastClock::nowSerialized();
       // Out of line (see runBody), which also keeps the body from being inlined into the claim,
       // CAS and timing code here: there it compiled to ~40% more instructions per iteration.
       runBody(body, userState, index(b), index(e));
-      uint64_t t1 = now();
+      uint64_t t1 = FastClock::nowSerialized();
       float sample = std::max(static_cast<float>(t1 - t0), 1.0f) / static_cast<float>(e - b);
       rate = rate > 0.0f ? 0.5f * (rate + sample) : sample;
       st.ticksPerItem.store(rate, std::memory_order_relaxed);
@@ -372,7 +359,6 @@ bool parallel_for_adaptForkJoin(
   size_t callerSlot = callerRing >= 0 && static_cast<uint32_t>(callerRing) < numSlots
       ? static_cast<size_t>(callerRing)
       : numSlots - 1;
-  const double ticksPerNs = timestampTicksPerNs();
   struct DescIn {
     Desc* d;
     ~DescIn() {
@@ -391,8 +377,7 @@ bool parallel_for_adaptForkJoin(
       static_cast<uint32_t>(items),
       numSlots,
       std::max<uint32_t>(1, static_cast<uint32_t>(chunkSize / unit / 4)),
-      static_cast<float>(kAdaptQuantumNs * (ticksPerNs > 0.0 ? ticksPerNs : 1.0)),
-      ticksPerNs > 0.0,
+      static_cast<float>(kAdaptQuantumNs * FastClock::ticksPerNs()),
       stripes,
       members,
       &topo)};

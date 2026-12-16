@@ -15,9 +15,9 @@
 
 namespace dispenso {
 
+using detail::FastClock;
 using detail::ForkJoinClock;
 using detail::forkJoinClock;
-using detail::forkJoinNow;
 
 namespace {
 // The producer's view of its job entry's pace: moving averages of the gap between jobs and of their
@@ -130,7 +130,8 @@ struct ThreadPool::ForkJoinPolicy {
   // taken back to back, by several takers, instead of each costing another grace period.
   bool isLate() {
     if (!late) {
-      late = forkJoinNow() - js.startTicks.load(std::memory_order_relaxed) >=
+      late =
+          static_cast<int64_t>(FastClock::now()) - js.startTicks.load(std::memory_order_relaxed) >=
           forkJoinClock().stealGrace;
     }
     return late;
@@ -186,7 +187,7 @@ struct ThreadPool::ForkJoinPolicy {
     // check. Other jobs' callers only spin: yielding there, even after 28 us, made parallel_for
     // from 8 threads at once 1.85x slower on a 10-core Mac (the caller lost its CPU for long).
     if (region && (spins & (kForkJoinYieldCheckInterval - 1)) == kForkJoinYieldCheckInterval - 1) {
-      int64_t now = forkJoinNow();
+      int64_t now = static_cast<int64_t>(FastClock::now());
       if (waitStart == 0) {
         waitStart = now;
       } else if (now - waitStart >= forkJoinClock().regionYieldAfter) {
@@ -388,7 +389,7 @@ bool ThreadPool::tryForkJoin(
     ownership = detail::JobOwnership::kShared;
   }
   const ForkJoinClock& clock = forkJoinClock();
-  int64_t start = forkJoinNow();
+  int64_t start = static_cast<int64_t>(FastClock::now());
   // Clamp the gap so a long idle period is forgotten after a few close jobs.
   int64_t gap =
       js.endTicks != 0 ? std::min(start - js.endTicks, 4 * clock.maxWarmGap) : clock.maxWarmGap;
@@ -497,7 +498,7 @@ bool ThreadPool::tryForkJoin(
     js.exception = nullptr;
     js.failed.store(false, std::memory_order_relaxed);
   }
-  js.endTicks = forkJoinNow();
+  js.endTicks = static_cast<int64_t>(FastClock::now());
   int64_t len = js.endTicks - start;
   js.lenAvgTicks = movingAverage(js.lenAvgTicks, len);
   // Every slot is claimed and finished, so no further claim can succeed; close the job.

@@ -176,15 +176,12 @@ struct NeverStop {
     return false;
   }
 };
-// Ticks of detail::timestamp in kIdleBudgetNs; 0 without a usable timestamp.
+// kIdleBudgetNs in FastClock ticks; 0 (no budget) unless FastClock reads the timestamp counter,
+// since reading steady_clock this often would cost more than the budget saves.
 uint64_t idleBudgetTicks() {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-  constexpr double kIdleBudgetNs = 100000.0;
-  static const uint64_t ticks = static_cast<uint64_t>(kIdleBudgetNs * timestampTicksPerNs());
+  constexpr uint64_t kIdleBudgetNs = 100000;
+  static const uint64_t ticks = FastClock::usesCounter() ? FastClock::fromNs(kIdleBudgetNs) : 0;
   return ticks;
-#else
-  return 0;
-#endif // DISPENSO_HAS_TIMESTAMP
 }
 
 // An idle thread's run in the shared job: once it has run minRun() tasks or taken kIdleBudgetNs,
@@ -218,24 +215,20 @@ struct StopForQueue {
   // Whether the run has taken kIdleBudgetNs: read after the 1st, 2nd, 4th, 8th and 16th task, then
   // every 8th; once true it stays true.
   bool overBudget() {
-#if defined(DISPENSO_HAS_TIMESTAMP)
     if (!spent && (ran < 16 ? (ran & (ran - 1)) == 0 : (ran & 7) == 0)) {
       const uint64_t budget = idleBudgetTicks();
-      spent = budget != 0 && timestampRelaxed() - start >= budget;
+      spent = budget != 0 && FastClock::now() - start >= budget;
     }
     return spent;
-#else
-    return false;
-#endif // DISPENSO_HAS_TIMESTAMP
   }
   bool operator()() {
     if (ran == kMaxRun) {
       return true;
     }
     if (ran == 0) {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-      start = timestampRelaxed();
-#endif // DISPENSO_HAS_TIMESTAMP
+      if (idleBudgetTicks() != 0) {
+        start = FastClock::now();
+      }
     } else if ((ran >= minRunHere || overBudget()) && ForkJoinAccess::centralQueueHint(pool)) {
       return true;
     }

@@ -39,7 +39,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -249,52 +248,17 @@ struct LaneMap {
   }
 };
 
-// Spin and back-off budgets are times, not pause counts: a pause costs ~50 ns on a Skylake-SP
-// Xeon, tens of cycles on Zen and newer Intel cores, and next to nothing on many Arm cores, so a
-// count tuned on one machine would spin 50x shorter on another.
-struct SpinClock {
-  static uint64_t now() {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-    if (rate() > 0) {
-      return timestampRelaxed();
-    }
-#endif
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                     std::chrono::steady_clock::now().time_since_epoch())
-                                     .count());
-  }
-  static uint64_t ticks(uint64_t ns) {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-    if (rate() > 0) {
-      return static_cast<uint64_t>(static_cast<double>(ns) * rate());
-    }
-#endif
-    return ns;
-  }
-#if defined(DISPENSO_HAS_TIMESTAMP)
-  static double rate() {
-    static const double r = timestampTicksPerNs();
-    return r;
-  }
-#endif
-};
-
-inline uint64_t ticksToNs(uint64_t t) {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-  if (SpinClock::rate() > 0) {
-    return static_cast<uint64_t>(static_cast<double>(t) / SpinClock::rate());
-  }
-#endif
-  return t;
-}
-
+// Spin and back-off budgets are times (FastClock), not pause counts: a pause costs ~50 ns on a
+// Skylake-SP Xeon, tens of cycles on Zen and newer Intel cores, and next to nothing on many Arm
+// cores, so a count tuned on one machine would spin 50x shorter on another.
+//
 // One back-off unit, and spinning for a number of them.
 constexpr uint64_t kRelaxUnitNs = 50;
 inline void relaxFor(uint64_t units) {
-  const uint64_t end = SpinClock::now() + SpinClock::ticks(units * kRelaxUnitNs);
+  const uint64_t end = FastClock::now() + FastClock::fromNs(units * kRelaxUnitNs);
   do {
     cpuRelax();
-  } while (SpinClock::now() < end);
+  } while (FastClock::now() < end);
 }
 
 // Rings are over-aligned (their slots are padded to cache lines), and plain new does not honour
@@ -723,7 +687,7 @@ struct StageGate {
 // produced it.
 template <typename Gate>
 bool spinForPermit(Gate& gate) {
-  static const uint64_t kSpinTicks = SpinClock::ticks(kPermitSpinNs);
+  static const uint64_t kSpinTicks = FastClock::fromNs(kPermitSpinNs);
   if (!gate.serial) {
     return false;
   }
@@ -749,14 +713,14 @@ bool spinForPermit(Gate& gate) {
     }
   }
   bool got = false;
-  const uint64_t end = SpinClock::now() + kSpinTicks;
+  const uint64_t end = FastClock::now() + kSpinTicks;
   for (uint32_t i = 1;; ++i) {
     cpuRelax();
     if (gate.permits.load(std::memory_order_relaxed) > 0 && gate.tryAcquire()) {
       got = true;
       break;
     }
-    if ((i & 7) == 0 && SpinClock::now() >= end) {
+    if ((i & 7) == 0 && FastClock::now() >= end) {
       break;
     }
   }
@@ -961,10 +925,10 @@ struct StageNode<In, S, S2, Rest...> {
       next.push(run, std::move(out.value()));
       return;
     }
-    const uint64_t t0 = SpinClock::now();
+    const uint64_t t0 = FastClock::now();
     next.push(run, std::move(out.value()));
     const auto ns =
-        static_cast<uint32_t>(std::min<uint64_t>(ticksToNs(SpinClock::now() - t0), 1u << 30));
+        static_cast<uint32_t>(std::min<uint64_t>(FastClock::toNs(FastClock::now() - t0), 1u << 30));
     const uint32_t old = gate.downNs.load(std::memory_order_relaxed);
     gate.downNs.store(old == kUnmeasured ? ns : old - old / 8 + ns / 8, std::memory_order_relaxed);
   }

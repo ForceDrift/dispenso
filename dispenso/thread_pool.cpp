@@ -34,7 +34,7 @@
 namespace dispenso {
 
 using detail::bindToNode;
-using detail::forkJoinNow;
+using detail::FastClock;
 using detail::getAdjustedThreadCount;
 using detail::NodeSets;
 using detail::processNodeSets;
@@ -303,7 +303,7 @@ void ThreadPool::threadLoop(PerThreadData& data, int32_t ringIndex) {
       markWorkDone(isWorking);
       failCount = 0;
       int64_t warm = fjs.warmTicks.load(std::memory_order_relaxed);
-      fjWarmUntil = warm > 0 ? forkJoinNow() + warm : 0;
+      fjWarmUntil = warm > 0 ? static_cast<int64_t>(FastClock::now()) + warm : 0;
       continue;
     }
     int localWorkDone = 0;
@@ -351,7 +351,7 @@ void ThreadPool::threadLoop(PerThreadData& data, int32_t ringIndex) {
     if (failCount >= kDefaultSpinLimit) {
       if (fjWarmUntil != 0) {
         // Closely spaced fork-join jobs: keep spinning so the next one finds us awake.
-        if (forkJoinNow() < fjWarmUntil) {
+        if (static_cast<int64_t>(FastClock::now()) < fjWarmUntil) {
           failCount = kSpinCheckInterval;
           continue;
         }

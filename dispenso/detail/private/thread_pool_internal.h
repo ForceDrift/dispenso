@@ -10,7 +10,6 @@
 
 #pragma once
 
-#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -22,10 +21,8 @@
 namespace dispenso {
 namespace detail {
 
-// Fork-join's clock, for the steal grace and the warm window, which only need rough intervals:
-// the timestamp counter read without ordering where it advances at a fixed rate, the C++ clock in
-// nanoseconds otherwise. Times stay in its ticks; the limits below are converted to ticks once.
-// The fork-join clock's limits, in nanoseconds (converted to ticks once, below).
+// Fork-join times (the steal grace and the warm window) are FastClock ticks, kept signed so
+// differences can go negative. Its limits, in nanoseconds (converted to ticks once, below):
 //
 // How long a job is open before waiters take over slots whose awake owners have not claimed them
 // yet: taking them early only serializes the work on the taker. Long enough for a spinning owner to
@@ -39,10 +36,8 @@ constexpr int64_t kMaxWarmLenNs = 300000;
 // (see ForkJoinPolicy::idle).
 constexpr int64_t kRegionYieldAfterNs = 8000;
 
+// The limits above in FastClock ticks, converted once.
 struct ForkJoinClock {
-  bool counter;
-  double ticksPerNs;
-  // The limits above, in ticks.
   int64_t stealGrace;
   int64_t maxWarmGap;
   int64_t maxWarmLen;
@@ -50,33 +45,12 @@ struct ForkJoinClock {
 };
 
 inline const ForkJoinClock& forkJoinClock() {
-  static const ForkJoinClock clock = [] {
-    ForkJoinClock c{false, 1.0, 0, 0, 0, 0};
-#if defined(DISPENSO_HAS_TIMESTAMP)
-    double ticksPerNs = detail::timestampTicksPerNs();
-    if (ticksPerNs > 0) {
-      c.counter = true;
-      c.ticksPerNs = ticksPerNs;
-    }
-#endif // DISPENSO_HAS_TIMESTAMP
-    c.stealGrace = static_cast<int64_t>(kStealGraceNs * c.ticksPerNs);
-    c.maxWarmGap = static_cast<int64_t>(kMaxWarmGapNs * c.ticksPerNs);
-    c.maxWarmLen = static_cast<int64_t>(kMaxWarmLenNs * c.ticksPerNs);
-    c.regionYieldAfter = static_cast<int64_t>(kRegionYieldAfterNs * c.ticksPerNs);
-    return c;
-  }();
+  static const ForkJoinClock clock{
+      static_cast<int64_t>(FastClock::fromNs(kStealGraceNs)),
+      static_cast<int64_t>(FastClock::fromNs(kMaxWarmGapNs)),
+      static_cast<int64_t>(FastClock::fromNs(kMaxWarmLenNs)),
+      static_cast<int64_t>(FastClock::fromNs(kRegionYieldAfterNs))};
   return clock;
-}
-
-inline int64_t forkJoinNow() {
-#if defined(DISPENSO_HAS_TIMESTAMP)
-  if (forkJoinClock().counter) {
-    return static_cast<int64_t>(detail::timestampRelaxed());
-  }
-#endif // DISPENSO_HAS_TIMESTAMP
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
 }
 
 // The pool's thread count for a request, capped by DISPENSO_MAX_THREADS_PER_POOL (thread_pool.cpp).

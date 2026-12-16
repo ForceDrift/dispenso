@@ -17,6 +17,7 @@
 
 #include <exception>
 
+#include <dispenso/detail/backoff.h>
 #include <dispenso/detail/module_slot.h>
 #include <dispenso/detail/per_thread_info.h>
 #include <dispenso/thread_pool.h>
@@ -137,20 +138,23 @@ static_assert(
 
 // A one-byte lock for short, rarely contended critical sections (a set's list of cascading
 // children, which only ParentCascadeCancel::kOn uses). std::mutex is 40 bytes on glibc, which kept
-// a task set's state from fitting one line.
+// a task set's state from fitting one line. A waiter spins for kSpinNs, then yields.
 class ByteLock {
  public:
+  // Several times the longest critical section (a few list operations).
+  static constexpr uint64_t kSpinNs = 2000;
+
   void lock() {
-    int spins = 0;
-    while (locked_.exchange(true, std::memory_order_acquire)) {
-      while (locked_.load(std::memory_order_relaxed)) {
-        if (++spins < 64) {
-          cpuRelax();
-        } else {
-          std::this_thread::yield();
-        }
-      }
+    if (!locked_.exchange(true, std::memory_order_acquire)) {
+      return;
     }
+    // One budget for the whole wait, across lost races for the lock.
+    Backoff backoff(kSpinNs);
+    do {
+      while (locked_.load(std::memory_order_relaxed)) {
+        backoff.pause();
+      }
+    } while (locked_.exchange(true, std::memory_order_acquire));
   }
   void unlock() {
     locked_.store(false, std::memory_order_release);
