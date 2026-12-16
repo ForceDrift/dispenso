@@ -33,6 +33,7 @@ order:
 | 6 | Time-boxed tries | several | Inline-run tasks and their parent set; rings that never shrink; `ConcurrentVector` iterating a bucket at a time; smaller `parallel_for` instantiations; the `OnceFunction` and `DistributedRWLock` regressions (a few hours each) |
 | 7 | Coroutines | [Language and API](roadmap/language_and_api.md) | #202 and #233-#236 as a regular API, if ready: a real stack, builds without exceptions, documented resumption and `co_await std::move(task)` |
 | 8 | Docs and project | — | Code of Conduct contact; don't call dispenso from audio callbacks; Conan 1.7.0 |
+| 9 | Benchmark tiers | [Packaging](roadmap/packaging_and_outreach.md) | The release benchmark audit: a time budget per suite, and each case sorted into the published release run, A/B runs for regression checks (the `_reference` suffix: `compare_refs.py` runs these rows, published results skip them) or diagnostics run by hand; fix the two slowest suites first |
 
 Tooling items tagged 1.8 in [packaging](roadmap/packaging_and_outreach.md) (one-command release
 benchmarks, folly everywhere, the Android runner, faster test builds) land when there is time; they
