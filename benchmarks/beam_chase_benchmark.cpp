@@ -52,7 +52,9 @@ constexpr double kActiveFraction = 0.9;
 // The heaviest band's hot time (see calibrate) as a share of its budget.
 constexpr double kLoad = 0.6;
 constexpr double kWarmupSeconds = 0.5;
-constexpr double kMeasuredSeconds = 10.0;
+// 300 frames at 60 Hz, so a frame miss rate resolves to 0.33%. (10 s until 1.8, which put the
+// suite at 11 minutes on the 112-thread Xeon.)
+constexpr double kMeasuredSeconds = 5.0;
 constexpr int kMinDim = 16;
 constexpr int kMaxDim = 8192;
 
@@ -283,13 +285,15 @@ void BM_beam(benchmark::State& state) {
 #endif
 }
 
-// Two threads and up (with one there is no idle worker to wake), at 60, 120 and 240 Hz: a band
-// budget of 469, 234 and 117 us, and a vertical blank of 1.7, 0.8 and 0.4 ms.
+// Two threads and up (with one there is no idle worker to wake), at 60 and 240 Hz: a band budget
+// of 469 and 117 us, and a vertical blank of 1.7 and 0.4 ms. 120 Hz ran until 1.8; there the two
+// dispenso modes were level, so it showed nothing 60 and 240 do not. 4 threads is skipped too,
+// between 2 and 8.
 void beamArguments(benchmark::internal::Benchmark* b) {
   b->ArgNames({"threads", "hz"});
-  for (int hz : {60, 120, 240}) {
+  for (int hz : {60, 240}) {
     for (int n : benchmarkThreadCounts()) {
-      if (n > 1) {
+      if (n > 1 && n != 4) {
         b->Args({n, hz});
       }
     }

@@ -33,18 +33,20 @@ constexpr size_t kLargeSize = 19;
 // Note that there are many optimizations that could be made for these tree build routines.  The
 // goal was to make these as apples-to-apples as possible.
 //
-// dispenso is measured with the same programming models on every tree workload, so the published
-// results compare models rather than per-workload tricks:
+// dispenso is measured with the same programming models on every tree workload, so the results
+// compare models rather than per-workload tricks:
 //   - waiting parallel_invoke(f...), which returns once its functors finish, as
-//     tbb::parallel_invoke does (BM_*dispenso_invoke*);
-//   - parallel_invoke(ConcurrentTaskSet&, f...), which schedules into a task set waited on once
-//     at the top;
-//   - TaskSet::schedule of one child plus inline recursion into the other, the more flexible
-//     model that also suits graphs and irregular recursion;
+//     tbb::parallel_invoke does (BM_*dispenso_invoke*), published;
 //   - parallel_for over a serially built frontier (plain and work trees only), restructuring the
-//     algorithm rather than expressing the recursion.
-// Other dispenso variants end in _reference: kept for development comparisons, never published,
-// and skipped by scripts/run_benchmarks.py unless asked for.
+//     algorithm rather than expressing the recursion, published to show that it is the wrong tool
+//     for trees (1.1-3.9x slower than parallel_invoke in 1.7);
+//   - parallel_invoke(ConcurrentTaskSet&, f...), which schedules into a task set waited on once
+//     at the top (_reference);
+//   - TaskSet::schedule of one child plus inline recursion into the other, the more flexible
+//     model that also suits graphs and irregular recursion (_reference).
+// The two task-set models were within 0-10% of the waiting parallel_invoke in 1.7 on every
+// platform, so only it is published. _reference variants are kept for development comparisons,
+// never published, and skipped by scripts/run_benchmarks.py unless asked for.
 
 uint32_t busyWork(uint32_t seed, size_t iterations) {
   uint32_t h = seed;
@@ -326,7 +328,7 @@ void dispensoTaskSetTreeInline(
 }
 
 template <size_t depth>
-void BM_dispenso_taskset_tree_inline(benchmark::State& state) {
+void BM_dispenso_taskset_tree_inline_reference(benchmark::State& state) {
   Allocator alloc;
   alloc.reset(depth);
   getModulos();
@@ -380,7 +382,7 @@ void dispensoTaskSetTreeParInvoke(
 }
 
 template <size_t depth>
-void BM_dispenso_taskset_tree_parallel_invoke(benchmark::State& state) {
+void BM_dispenso_taskset_tree_parallel_invoke_reference(benchmark::State& state) {
   Allocator alloc;
   alloc.reset(depth);
   getModulos();
@@ -562,7 +564,7 @@ void dispensoTaskSetTreeParInvokeWork(
 }
 
 template <size_t depth, size_t workIters>
-void BM_dispenso_taskset_tree_parallel_invoke_work(benchmark::State& state) {
+void BM_dispenso_taskset_tree_parallel_invoke_work_reference(benchmark::State& state) {
   Allocator alloc;
   alloc.reset(depth);
   getModulos();
@@ -612,7 +614,7 @@ void dispensoTaskSetTreeInlineWork(
 }
 
 template <size_t depth, size_t workIters>
-void BM_dispenso_taskset_tree_inline_work(benchmark::State& state) {
+void BM_dispenso_taskset_tree_inline_work_reference(benchmark::State& state) {
   Allocator alloc;
   alloc.reset(depth);
   getModulos();
@@ -851,11 +853,11 @@ BENCHMARK_TEMPLATE(BM_tbb_tree, kSmallSize)->UseRealTime();
 BENCHMARK_TEMPLATE(BM_tbb_tree, kLargeSize)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_TBB
 
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke, kSmallSize)->UseRealTime();
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke, kLargeSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke_reference, kSmallSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke_reference, kLargeSize)->UseRealTime();
 
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline, kSmallSize)->UseRealTime();
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline, kLargeSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline_reference, kSmallSize)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline_reference, kLargeSize)->UseRealTime();
 
 // "Outside the box" restructured variant: flatten to a frontier and run one
 // parallel_for. A performance ceiling, not the general fork-join idiom.
@@ -877,13 +879,13 @@ BENCHMARK_TEMPLATE(BM_tbb_tree_work, kMediumSize, kLightWork)->UseRealTime();
 BENCHMARK_TEMPLATE(BM_tbb_tree_work, kMediumSize, kHeavyWork)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_TBB
 
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke_work, kMediumSize, kLightWork)
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke_work_reference, kMediumSize, kLightWork)
     ->UseRealTime();
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke_work, kMediumSize, kHeavyWork)
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_parallel_invoke_work_reference, kMediumSize, kHeavyWork)
     ->UseRealTime();
 
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline_work, kMediumSize, kLightWork)->UseRealTime();
-BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline_work, kMediumSize, kHeavyWork)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline_work_reference, kMediumSize, kLightWork)->UseRealTime();
+BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_inline_work_reference, kMediumSize, kHeavyWork)->UseRealTime();
 
 // Granularity control: serial cutoff near the leaves.
 BENCHMARK_TEMPLATE(BM_dispenso_taskset_tree_hybrid_work_reference, kMediumSize, kLightWork)
@@ -997,7 +999,7 @@ void kdTaskSetInline(dispenso::ConcurrentTaskSet& ts, KdPoint* begin, KdPoint* e
   kdTaskSetInline(ts, mid + 1, end, depth + 1);
 }
 
-void BM_kdtree_dispenso_taskset_inline(benchmark::State& state) {
+void BM_kdtree_dispenso_taskset_inline_reference(benchmark::State& state) {
   const auto& master = kdMaster();
   std::vector<KdPoint> work(master.size());
   dispenso::ConcurrentTaskSet ts(dispenso::globalThreadPool());
@@ -1022,7 +1024,7 @@ void kdParallelInvoke(dispenso::ConcurrentTaskSet& ts, KdPoint* begin, KdPoint* 
       [&ts, mid, end, depth] { kdParallelInvoke(ts, mid + 1, end, depth + 1); });
 }
 
-void BM_kdtree_dispenso_parallel_invoke(benchmark::State& state) {
+void BM_kdtree_dispenso_parallel_invoke_reference(benchmark::State& state) {
   const auto& master = kdMaster();
   std::vector<KdPoint> work(master.size());
   dispenso::ConcurrentTaskSet ts(dispenso::globalThreadPool());
@@ -1066,8 +1068,8 @@ BENCHMARK(BM_kdtree_serial)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)
 BENCHMARK(BM_kdtree_tbb)->UseRealTime();
 #endif
-BENCHMARK(BM_kdtree_dispenso_parallel_invoke)->UseRealTime();
-BENCHMARK(BM_kdtree_dispenso_taskset_inline)->UseRealTime();
+BENCHMARK(BM_kdtree_dispenso_parallel_invoke_reference)->UseRealTime();
+BENCHMARK(BM_kdtree_dispenso_taskset_inline_reference)->UseRealTime();
 BENCHMARK(BM_kdtree_dispenso_taskset_bulk_reference)->UseRealTime();
 
 // ============================================================================
@@ -1164,7 +1166,7 @@ void dispensoFourAryParInvoke(
       });
 }
 
-void BM_4ary_dispenso_parallel_invoke(benchmark::State& state) {
+void BM_4ary_dispenso_parallel_invoke_reference(benchmark::State& state) {
   dispenso::ConcurrentTaskSet tasks(
       dispenso::globalThreadPool(),
       dispenso::ParentCascadeCancel::kOff,
@@ -1208,7 +1210,7 @@ void dispensoFourAryManualInline(
   dispensoFourAryManualInline(tasks, depth, (bitset << 2) | 3, workIters);
 }
 
-void BM_4ary_dispenso_manual_inline(benchmark::State& state) {
+void BM_4ary_dispenso_manual_inline_reference(benchmark::State& state) {
   dispenso::ConcurrentTaskSet tasks(
       dispenso::globalThreadPool(),
       dispenso::ParentCascadeCancel::kOff,
@@ -1256,8 +1258,8 @@ BENCHMARK(BM_4ary_serial)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)
 BENCHMARK(BM_4ary_tbb)->UseRealTime();
 #endif
-BENCHMARK(BM_4ary_dispenso_parallel_invoke)->UseRealTime();
-BENCHMARK(BM_4ary_dispenso_manual_inline)->UseRealTime();
+BENCHMARK(BM_4ary_dispenso_parallel_invoke_reference)->UseRealTime();
+BENCHMARK(BM_4ary_dispenso_manual_inline_reference)->UseRealTime();
 BENCHMARK(BM_4ary_dispenso_bulk_reference)->UseRealTime();
 
 // ============================================================================
@@ -1316,7 +1318,7 @@ void dispensoEightAryParInvoke(
       tasks, child(0), child(1), child(2), child(3), child(4), child(5), child(6), child(7));
 }
 
-void BM_8ary_dispenso_parallel_invoke(benchmark::State& state) {
+void BM_8ary_dispenso_parallel_invoke_reference(benchmark::State& state) {
   dispenso::ConcurrentTaskSet tasks(
       dispenso::globalThreadPool(),
       dispenso::ParentCascadeCancel::kOff,
@@ -1327,7 +1329,7 @@ void BM_8ary_dispenso_parallel_invoke(benchmark::State& state) {
     tasks.wait();
   }
 }
-BENCHMARK(BM_8ary_dispenso_parallel_invoke)->UseRealTime();
+BENCHMARK(BM_8ary_dispenso_parallel_invoke_reference)->UseRealTime();
 
 // ============================================================================
 // Waiting parallel_invoke (parallel_invoke(f...)): each call returns once its functors finish,

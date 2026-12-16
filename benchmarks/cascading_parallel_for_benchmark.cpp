@@ -21,6 +21,13 @@
  *   - Quarter-res histogram EQ:     5%, moderate (log + scale)
  *   - Eighth-res threshold:         5%, cheap   (compare + blend)
  *   - Composite (dependent):      100%, cheap   (weighted sum)
+ *
+ * Since 1.7 the waiting forms run as fork-join jobs, and a waiting loop's barrier costs a few
+ * microseconds; the no-wait loops still run as tasks. In 1.7 BM_dispenso_adaptive was the fastest
+ * dispenso form on every platform and the cascaded one 1.08-1.54x slower (geomean), so the
+ * published forms are adaptive and blocking (the default); cascaded and task_group are kept as
+ * _reference. Letting no-wait loops run as several fork-join jobs in flight could make cascading
+ * the fastest again (roadmap, 2.1).
  */
 
 #include <dispenso/parallel_for.h>
@@ -230,7 +237,7 @@ void BM_dispenso_blocking(benchmark::State& state) {
   }
 }
 
-void BM_dispenso_cascaded(benchmark::State& state) {
+void BM_dispenso_cascaded_reference(benchmark::State& state) {
   const int32_t numThreads = static_cast<int32_t>(state.range(0) - 1);
   const int32_t totalPixels = static_cast<int32_t>(state.range(1));
   auto& ib = getImageBuffers(totalPixels);
@@ -252,7 +259,7 @@ void BM_dispenso_cascaded(benchmark::State& state) {
 
 // The shape of tbb::task_group code: each independent loop is a task running a blocking
 // parallel_for, so loops run from pool threads alongside each other (see BM_tbb_task_group).
-void BM_dispenso_task_group(benchmark::State& state) {
+void BM_dispenso_task_group_reference(benchmark::State& state) {
   const int32_t numThreads = static_cast<int32_t>(state.range(0) - 1);
   const int32_t totalPixels = static_cast<int32_t>(state.range(1));
   auto& ib = getImageBuffers(totalPixels);
@@ -444,8 +451,8 @@ BENCHMARK(BM_tbb_task_group)->Apply(CustomArguments)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_TBB
 
 BENCHMARK(BM_dispenso_blocking)->Apply(CustomArguments)->UseRealTime();
-BENCHMARK(BM_dispenso_cascaded)->Apply(CustomArguments)->UseRealTime();
-BENCHMARK(BM_dispenso_task_group)->Apply(CustomArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_cascaded_reference)->Apply(CustomArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_task_group_reference)->Apply(CustomArguments)->UseRealTime();
 BENCHMARK(BM_dispenso_adaptive)->Apply(CustomArguments)->UseRealTime();
 
 BENCHMARK_MAIN();

@@ -225,7 +225,10 @@ void BM_serial(benchmark::State& state) {
   setCounters(state, d);
 }
 
-constexpr int64_t kChunks[] = {8, 64, 512};
+// Small and large explicit chunks. A middle size (64) ran until 1.7; its ratio to TBB and OpenMP lay
+// between these two at every thread count and profile, so it added a third of the suite's time
+// without showing anything new.
+constexpr int64_t kChunks[] = {8, 512};
 constexpr int64_t kProfiles[] = {kUniform, kRamp, kSpiky};
 
 void ChunkedArgs(benchmark::internal::Benchmark* b) {

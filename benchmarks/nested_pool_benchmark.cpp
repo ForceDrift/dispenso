@@ -86,7 +86,7 @@ void BM_dispenso(benchmark::State& state) {
 
 // As BM_dispenso, with ConcurrentTaskSet: one short-lived set per outer task (each set has a
 // work-stealing job of its own).
-void BM_dispenso_concurrent_task_set(benchmark::State& state) {
+void BM_dispenso_concurrent_task_set_reference(benchmark::State& state) {
   const int num_threads = static_cast<int>(state.range(0) - 1);
   const int num_elements = static_cast<int>(state.range(1));
 
@@ -218,7 +218,7 @@ BENCHMARK(BM_tbb)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRea
 BENCHMARK(BM_folly)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_FOLLY
 BENCHMARK(BM_dispenso)->Apply(CustomArguments)->Unit(benchmark::kMicrosecond)->UseRealTime();
-BENCHMARK(BM_dispenso_concurrent_task_set)
+BENCHMARK(BM_dispenso_concurrent_task_set_reference)
     ->Apply(CustomArguments)
     ->Unit(benchmark::kMicrosecond)
     ->UseRealTime();

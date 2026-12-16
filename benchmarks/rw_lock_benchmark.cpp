@@ -132,10 +132,19 @@ inline std::vector<int> smallContendedThreadCounts() {
   return small;
 }
 
-inline std::vector<int> withMax(std::vector<int> counts) {
-  const int hw = benchmarkMaxThreads();
-  if (hw >= 2 && (counts.empty() || counts.back() != hw)) {
-    counts.push_back(hw);
+// The small-pool counts plus one mid-size count: the largest of benchmarkThreadCounts() above 8 and
+// at most 32 (32 on most machines). Read-heavy cases run here rather than at the machine's full
+// count: the crossover between the locks shows the same way, and on the 112-thread Xeon the
+// 112-thread cases took 99 s of the suite's 2.3 minutes.
+inline std::vector<int> withMidCount(std::vector<int> counts) {
+  int mid = 0;
+  for (int n : contendedThreadCounts()) {
+    if (n > 8 && n <= 32) {
+      mid = n;
+    }
+  }
+  if (mid != 0) {
+    counts.push_back(mid);
   }
   return counts;
 }
@@ -156,7 +165,8 @@ static void CustomArgumentsRWLock(benchmark::internal::Benchmark* b) {
 }
 
 // Scalable locks (shared_mutex, DistributedRWLock) are designed for high thread
-// counts and read-heavy use: the read-heavy periods (128, 512) run up to hw threads.
+// counts and read-heavy use: the read-heavy periods (128, 512) also run at a mid-size count
+// (withMidCount); the diagnostic sweep runs them up to 2x hw.
 //
 // A sharded lock's writer must take every shard, so write-heavy contention
 // convoys super-linearly: measured on a 166-thread host, DistributedRWLock<16>
@@ -182,7 +192,7 @@ static void CustomArgumentsScalable(benchmark::internal::Benchmark* b) {
     }
   }
 #else
-  const std::vector<int> readHeavyThreads = withMax(smallContendedThreadCounts());
+  const std::vector<int> readHeavyThreads = withMidCount(smallContendedThreadCounts());
   const std::vector<int> writeHeavyThreads = smallContendedThreadCounts();
 #endif // DISPENSO_BENCH_ALL_RWLOCK
   for (int j : {2, 8, 128, 512}) {

@@ -169,14 +169,16 @@ inline std::vector<int> mandelbrotThreadCounts() {
   return counts;
 }
 
-// The large image starts at 8 threads: at 2 it takes 30-106 s per case (one iteration each; 6 of
-// the suite's 10 minutes on the 112-thread Xeon), and the medium image already covers 2 threads.
-// On machines with fewer than 8 CPUs it keeps the counts it has.
+// The large image starts at 32 threads: at 2 and 8 it takes 8-106 s per case (one iteration each;
+// 8 of the suite's 10 minutes on the 112-thread Xeon in 1.7), and there the medium image gives the
+// same ratios to TBB and OpenMP on every platform measured. Machines with fewer than 32 CPUs run
+// it from 8 threads, and machines with fewer than 8 at every count they have.
 static void CustomArguments(benchmark::internal::Benchmark* b) {
   const std::vector<int> counts = mandelbrotThreadCounts();
+  const int largeFrom = counts.back() >= 32 ? 32 : (counts.back() >= 8 ? 8 : 0);
   for (int dim : {kMediumDim, kLargeDim}) {
     for (int i : counts) {
-      if (dim == kLargeDim && i < 8 && counts.back() >= 8) {
+      if (dim == kLargeDim && i < largeFrom) {
         continue;
       }
       b->Args({i, dim});

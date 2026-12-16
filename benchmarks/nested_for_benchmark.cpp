@@ -362,19 +362,23 @@ void runThreeLevel(benchmark::State& state, bool nestedFanOut) {
 }
 } // namespace shapes
 
-void BM_dispenso_narrow(benchmark::State& state) {
+// Each shape runs with ParForOptions::nestedFanOut off (_reference) and on (_nested). With it on,
+// inner loops fan out across the pool instead of running inline; in 1.7 that was 1.4-4.8x faster
+// by geomean on every platform, so the _nested form is the one published (nestedFanOut is opt-in;
+// see ParForOptions).
+void BM_dispenso_narrow_reference(benchmark::State& state) {
   shapes::runNarrow(state, false);
 }
 void BM_dispenso_narrow_nested(benchmark::State& state) {
   shapes::runNarrow(state, true);
 }
-void BM_dispenso_uneven(benchmark::State& state) {
+void BM_dispenso_uneven_reference(benchmark::State& state) {
   shapes::runUneven(state, false);
 }
 void BM_dispenso_uneven_nested(benchmark::State& state) {
   shapes::runUneven(state, true);
 }
-void BM_dispenso_three_level(benchmark::State& state) {
+void BM_dispenso_three_level_reference(benchmark::State& state) {
   shapes::runThreeLevel(state, false);
 }
 void BM_dispenso_three_level_nested(benchmark::State& state) {
@@ -483,11 +487,11 @@ BENCHMARK(BM_tbb)->Apply(CustomArguments)->UseRealTime();
 
 BENCHMARK(BM_dispenso_auto)->Apply(CustomArguments)->UseRealTime();
 
-BENCHMARK(BM_dispenso_narrow)->Apply(NarrowArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_narrow_reference)->Apply(NarrowArguments)->UseRealTime();
 BENCHMARK(BM_dispenso_narrow_nested)->Apply(NarrowArguments)->UseRealTime();
-BENCHMARK(BM_dispenso_uneven)->Apply(ThreadArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_uneven_reference)->Apply(ThreadArguments)->UseRealTime();
 BENCHMARK(BM_dispenso_uneven_nested)->Apply(ThreadArguments)->UseRealTime();
-BENCHMARK(BM_dispenso_three_level)->Apply(ThreadArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_three_level_reference)->Apply(ThreadArguments)->UseRealTime();
 BENCHMARK(BM_dispenso_three_level_nested)->Apply(ThreadArguments)->UseRealTime();
 #if !defined(BENCHMARK_WITHOUT_TBB)
 BENCHMARK(BM_tbb_narrow)->Apply(NarrowArguments)->UseRealTime();

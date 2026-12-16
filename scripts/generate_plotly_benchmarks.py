@@ -298,18 +298,25 @@ def _serial_baseline_trace(serial_points, ws, thread_set):
     }
 
 
-# The benchmark each competitive thread-scaling suite publishes as its
-# "dispenso" line: the dispenso method we recommend for that workload, chosen
-# by measurement (the benchmark says why). Any other dispenso benchmark in
-# these suites exists to compare dispenso methods during development and is
-# not charted. Suites not listed here chart every dispenso benchmark under its
-# own name, so their variants should be ones worth showing users (static vs
-# adaptive chunking, bulk scheduling); see "Which dispenso benchmarks to
-# publish" in scripts/BENCHMARKING.md.
+# The benchmarks each competitive thread-scaling suite publishes as dispenso,
+# and the line name each is charted under: the dispenso method we recommend for
+# that workload, chosen by measurement (the benchmark says why). A suite with
+# several workloads (nested_for) names one benchmark per workload, charted beside
+# that workload's TBB line. Any other dispenso benchmark in these suites exists to
+# compare dispenso methods during development and is not charted. Suites not
+# listed here chart every dispenso benchmark under its own name, so their
+# variants should be ones worth showing users (static vs adaptive chunking, bulk
+# scheduling); see "Which dispenso benchmarks to publish" in
+# scripts/BENCHMARKING.md.
 _OFFICIAL_DISPENSO = {
-    "simple_for": "dispenso_static_chunk",
-    "summing_for": "dispenso",
-    "nested_for": "dispenso_auto",
+    "simple_for": {"dispenso_static_chunk": "dispenso"},
+    "summing_for": {"dispenso": "dispenso"},
+    "nested_for": {
+        "dispenso_auto": "dispenso",
+        "dispenso_narrow_nested": "dispenso_narrow",
+        "dispenso_uneven_nested": "dispenso_uneven",
+        "dispenso_three_level_nested": "dispenso_three_level",
+    },
 }
 
 
@@ -328,9 +335,9 @@ def _parse_line_benchmarks(benchmarks, suite):
         lib = parsed["library"]
 
         if official is not None and lib.lower().startswith("dispenso"):
-            if lib.lower() != official:
+            if lib.lower() not in official:
                 continue
-            lib = "dispenso"
+            lib = official[lib.lower()]
             found_official = True
 
         serial_key = _serial_baseline_key(bm["name"])
@@ -346,7 +353,7 @@ def _parse_line_benchmarks(benchmarks, suite):
         # Fail rather than publish a chart without dispenso: the benchmark
         # was renamed or removed, and _OFFICIAL_DISPENSO needs updating.
         raise SystemExit(
-            f"{suite}: no {official} results to chart as dispenso; "
+            f"{suite}: no {', '.join(official)} results to chart as dispenso; "
             "update _OFFICIAL_DISPENSO in generate_plotly_benchmarks.py"
         )
     return grouped, _resolve_serial_sizes(serial_points, grouped)
@@ -611,36 +618,25 @@ def build_future_charts(benchmarks, suite):
 # published benchmark maps to (chart, implementation); a tree benchmark not
 # listed here stops generation, so a new one is classified deliberately.
 _TREE_INV = "dispenso::parallel_invoke"
-_TREE_PI = "dispenso::parallel_invoke (TaskSet)"
-_TREE_TS = "dispenso::TaskSet (inline)"
 _TREE_PF = "dispenso::parallel_for (frontier)"
 _TREE_SERIES = {
     "BM_serial_tree": ("build", "serial"),
     "BM_tbb_tree": ("build", "TBB"),
     "BM_folly_tree": ("build", "folly"),
     "BM_dispenso_invoke_tree": ("build", _TREE_INV),
-    "BM_dispenso_taskset_tree_parallel_invoke": ("build", _TREE_PI),
-    "BM_dispenso_taskset_tree_inline": ("build", _TREE_TS),
     "BM_dispenso_parfor_tree": ("build", _TREE_PF),
     "BM_serial_tree_work": ("work", "serial"),
     "BM_tbb_tree_work": ("work", "TBB"),
     "BM_dispenso_invoke_tree_work": ("work", _TREE_INV),
-    "BM_dispenso_taskset_tree_parallel_invoke_work": ("work", _TREE_PI),
-    "BM_dispenso_taskset_tree_inline_work": ("work", _TREE_TS),
     "BM_dispenso_parfor_tree_work": ("work", _TREE_PF),
     "BM_kdtree_serial": ("kdtree", "serial"),
     "BM_kdtree_tbb": ("kdtree", "TBB"),
     "BM_kdtree_dispenso_invoke": ("kdtree", _TREE_INV),
-    "BM_kdtree_dispenso_parallel_invoke": ("kdtree", _TREE_PI),
-    "BM_kdtree_dispenso_taskset_inline": ("kdtree", _TREE_TS),
     "BM_4ary_serial": ("4ary", "serial"),
     "BM_4ary_tbb": ("4ary", "TBB"),
-    "BM_4ary_dispenso_parallel_invoke": ("4ary", _TREE_PI),
     "BM_4ary_dispenso_invoke": ("4ary", _TREE_INV),
-    "BM_4ary_dispenso_manual_inline": ("4ary", _TREE_TS),
     "BM_8ary_tbb": ("8ary", "TBB"),
     "BM_8ary_dispenso_invoke": ("8ary", _TREE_INV),
-    "BM_8ary_dispenso_parallel_invoke": ("8ary", _TREE_PI),
 }
 _TREE_CHARTS = [
     # (chart, title, {template arguments: category})
@@ -658,14 +654,12 @@ _TREE_CHARTS = [
     ("4ary", "4-ary Tree with Heavy Work (64K leaves)", {None: "64K leaves"}),
     ("8ary", "8-ary Tree with Heavy Work (32K leaves)", {None: "32K leaves"}),
 ]
-_TREE_IMPL_ORDER = ["serial", "TBB", "folly", _TREE_INV, _TREE_PI, _TREE_TS, _TREE_PF]
+_TREE_IMPL_ORDER = ["serial", "TBB", "folly", _TREE_INV, _TREE_PF]
 _TREE_COLORS = {
     "serial": get_color("serial"),
     "TBB": get_color("tbb"),
     "folly": get_color("folly"),
     _TREE_INV: "#2ecc71",  # green, as dispenso elsewhere
-    _TREE_PI: "#82e0aa",  # light green
-    _TREE_TS: "#1e8449",  # dark green
     _TREE_PF: "#00bcd4",  # cyan
 }
 
@@ -1589,6 +1583,66 @@ def build_generic_bar_charts(benchmarks, suite):
     ]
 
 
+# beam_chase: BM_beam<Mode::kX>/threads:<n>/hz:<hz>/iterations:1/real_time, with the
+# result in counters (the benchmark's comment explains them).
+_BEAM_MODES = {
+    "Wake": ("dispenso (kSleep)", "solid"),
+    "Spin": ("dispenso (kSpin)", "dash"),
+    "Tbb": ("tbb", "solid"),
+}
+
+
+def build_beam_chase_charts(benchmarks, suite):
+    """Per refresh rate: the share of frames missed, and the CPU each mode keeps busy."""
+    points = defaultdict(lambda: defaultdict(dict))  # hz -> mode -> threads -> bm
+    for bm in benchmarks:
+        if bm.get("run_type") != "iteration" or bm.get("error_occurred"):
+            continue
+        m = re.match(r"BM_beam<Mode::k(\w+)>/threads:(\d+)/hz:(\d+)", bm["name"])
+        if not m or m.group(1) not in _BEAM_MODES:
+            continue
+        points[int(m.group(3))][m.group(1)][int(m.group(2))] = bm
+
+    charts = []
+    metrics = (
+        ("frame_miss_pct", "frames", "Frames missed (%)", "%"),
+        ("cpu_cores", "cpu", "CPU cores busy", " cores"),
+    )
+    for hz in sorted(points):
+        for counter, key, ytitle, suffix in metrics:
+            traces = []
+            for mode, (label, dash) in _BEAM_MODES.items():
+                by_threads = points[hz].get(mode)
+                if not by_threads:
+                    continue
+                xs = sorted(t for t in by_threads if counter in by_threads[t])
+                if not xs:
+                    continue
+                traces.append(
+                    {
+                        "name": label,
+                        "x": xs,
+                        "y": [by_threads[t][counter] for t in xs],
+                        "color": get_color("tbb" if mode == "Tbb" else "dispenso"),
+                        "dash": dash,
+                    }
+                )
+            if traces:
+                charts.append(
+                    {
+                        "id": f"{suite}_{hz}_{key}",
+                        "suite": suite,
+                        "type": "line",
+                        "title": f"Beam Chase - {hz} Hz: {ytitle}",
+                        "traces": traces,
+                        "xaxis": "Threads",
+                        "yaxis_title": ytitle,
+                        "yaxis_suffix": suffix,
+                    }
+                )
+    return charts
+
+
 # ─── Chart dispatch ─────────────────────────────────────────────────────────
 
 SPECIALIZED_LINE = {
@@ -1629,6 +1683,8 @@ def build_charts_for_suite(benchmarks, suite):
         return build_timed_task_charts(benchmarks, suite)
     if suite == "pipeline":
         return build_pipeline_charts(benchmarks, suite)
+    if suite == "beam_chase":
+        return build_beam_chase_charts(benchmarks, suite)
     # Generic fallback: check if data has thread structure
     has_threads = any(
         parse_benchmark_name(bm["name"].replace("BM_", "")).get("threads") is not None
@@ -1844,14 +1900,16 @@ function legendBelow(tl) {{
 function renderLine(cfg) {{
   const allY = cfg.traces.flatMap(t => t.baseline ? [] : t.y);  // exclude serial baseline
   const maxY = allY.length > 0 ? Math.max(...allY) : 1;
-  const u = autoUnit(maxY);
+  // A chart of something other than time (yaxis_title set) is drawn as is, on a linear axis.
+  const isTime = !cfg.yaxis_title;
+  const u = isTime ? autoUnit(maxY) : {{ scale: 1, label: cfg.yaxis_suffix || '' }};
 
   // When the times on a chart span more than LOG_SPREAD, a linear axis either
   // squashes the fast lines against zero or has to clip the slow ones off the
   // top (as an earlier auto-zoom did, hiding TBB entirely in summing_for 1K).
   // Use a log axis instead, which keeps every line visible and readable.
   const positive = cfg.traces.flatMap(t => t.y).filter(v => v > 0);
-  const useLog = positive.length > 0 && Math.max(...positive) / Math.min(...positive) > LOG_SPREAD;
+  const useLog = isTime && positive.length > 0 && Math.max(...positive) / Math.min(...positive) > LOG_SPREAD;
 
   // A log axis is in ns with its own tick labels; hover text names each point's unit.
   const traces = cfg.traces.map(t => ({{
@@ -1889,7 +1947,7 @@ function renderLine(cfg) {{
     xaxis: {{ ...tl.xaxis, title: cfg.xaxis || 'Threads', fixedrange: true }},
     yaxis: {{ ...tl.yaxis, ...(useLog
       ? {{ title: 'Time - log scale', ...logTimeAxis(positive) }}
-      : {{ title: 'Time (' + u.label + ')', rangemode: 'tozero' }}) }},
+      : {{ title: isTime ? 'Time (' + u.label + ')' : cfg.yaxis_title, rangemode: 'tozero' }}) }},
     legend: legendBelow(tl),
     margin: {{ l: 60, r: 20, t: skipped.length > 0 ? 70 : 50, b: LEGEND_BELOW_MARGIN }}, hovermode: 'x unified',
   }};

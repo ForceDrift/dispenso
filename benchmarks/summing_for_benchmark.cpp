@@ -125,12 +125,12 @@ void runDispenso(benchmark::State& state) {
 // the loop is memory bound, and on a two-socket machine the input sits on the node that filled it,
 // so threads on the other socket run slower; kAdaptive moves work to the faster threads where
 // kStatic waits for the slowest chunk (32-112 threads: 12-33% faster than kStatic, ahead of TBB).
-// kStatic stays as BM_dispenso_static; it is faster for an 8-thread pool over 1M elements.
+// kStatic stays as BM_dispenso_static_reference; it is faster for an 8-thread pool over 1M elements.
 void BM_dispenso(benchmark::State& state) {
   runDispenso<dispenso::ParForChunking::kAdaptive>(state);
 }
 
-void BM_dispenso_static(benchmark::State& state) {
+void BM_dispenso_static_reference(benchmark::State& state) {
   runDispenso<dispenso::ParForChunking::kStatic>(state);
 }
 
@@ -204,6 +204,6 @@ BENCHMARK(BM_omp)->Apply(CustomArguments)->UseRealTime();
 BENCHMARK(BM_tbb)->Apply(CustomArguments)->UseRealTime();
 #endif // !BENCHMARK_WITHOUT_TBB
 BENCHMARK(BM_dispenso)->Apply(CustomArguments)->UseRealTime();
-BENCHMARK(BM_dispenso_static)->Apply(CustomArguments)->UseRealTime();
+BENCHMARK(BM_dispenso_static_reference)->Apply(CustomArguments)->UseRealTime();
 
 BENCHMARK_MAIN();

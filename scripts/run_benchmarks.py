@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -700,6 +701,51 @@ def find_benchmarks(
     return sorted(seen.values())
 
 
+# Benchmark tiers (scripts/BENCHMARKING.md, "Benchmark tiers"). A suite not listed is
+# "release": run and published. "diagnostic" suites measure dispenso's internals with no
+# peer library to compare against; a release run skips them, --tier all or naming them
+# with -B runs them. Within a suite, rows ending in _reference are the A/B tier: skipped
+# unless --include-reference (compare_refs.py --all-cases runs them).
+_SUITE_TIERS: Dict[str, str] = {
+    "once_function_benchmark": "diagnostic",
+    "pool_allocator_benchmark": "diagnostic",
+    "small_buffer_benchmark": "diagnostic",
+}
+
+# Wall-time budget per suite for a release run, in seconds on the 112-thread reference box
+# (2 sockets x 28 cores x 2 SMT). Suites sweep thread counts up to the core count, so the
+# budget scales with it. A suite over budget is reported, not stopped.
+_SUITE_BUDGET_SECONDS = 180
+_BUDGET_REFERENCE_CORES = 112
+
+
+def suite_tier(stem: str) -> str:
+    """The tier of a benchmark executable, by its name without extension."""
+    return _SUITE_TIERS.get(stem, "release")
+
+
+def suite_budget_seconds(cpu_count: Optional[int] = None) -> float:
+    """The per-suite wall-time budget on this machine (never below the reference budget)."""
+    cores = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    return _SUITE_BUDGET_SECONDS * max(1.0, cores / _BUDGET_REFERENCE_CORES)
+
+
+def measured_case_seconds(result: Dict[str, Any]) -> List[Tuple[float, str]]:
+    """Each case's measured time (iterations x time per iteration), slowest first. Excludes
+    google-benchmark's own overhead (warm-up, setup), so it is a lower bound on wall time."""
+    units = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0}
+    data = result.get("data")
+    if not isinstance(data, dict):
+        return []
+    cases = []
+    for bm in data.get("benchmarks", []):
+        if bm.get("run_type") != "iteration":
+            continue
+        scale = units.get(bm.get("time_unit", "ns"), 1e-9)
+        cases.append((bm.get("iterations", 0) * bm.get("real_time", 0.0) * scale, bm["name"]))
+    return sorted(cases, reverse=True)
+
+
 # Most suites sweep thread counts up to the core count, so their wall time grows
 # with the machine. 30 minutes suits a ~32-core host; on a 166-thread server
 # mandelbrot and rw_lock exceed it and are killed mid-run, losing the whole
@@ -732,10 +778,6 @@ def benchmark_args(
     # these applies.
     if filter_pattern:
         args.append(f"--benchmark_filter={filter_pattern}")
-    elif stem == "nested_for_benchmark":
-        # Exclude async benchmarks (extremely slow, not competitive)
-        # Only include serial, omp, tbb, and dispenso tests
-        args.append("--benchmark_filter=BM_(serial|omp|tbb|dispenso)")
     elif not include_reference:
         # _reference benchmarks are kept for development comparisons and never
         # published (scripts/BENCHMARKING.md), so a results run skips them. A
@@ -944,6 +986,13 @@ def main():
         help="Filter pattern passed to --benchmark_filter for individual tests",
     )
     parser.add_argument(
+        "--tier",
+        choices=["release", "all"],
+        default="release",
+        help="release (default): the published suites; all: also the diagnostic suites "
+        "(see _SUITE_TIERS). Suites named with -B run whatever their tier",
+    )
+    parser.add_argument(
         "--include-reference",
         action="store_true",
         help="Also run _reference benchmarks (development comparisons, never "
@@ -1100,6 +1149,13 @@ def main():
         print("Make sure you've built with -DDISPENSO_BUILD_BENCHMARKS=ON")
         sys.exit(1)
 
+    if args.tier == "release" and args.benchmarks is None:
+        skipped = [b for b in benchmarks if suite_tier(b.stem.replace(".exe", "")) != "release"]
+        if skipped:
+            print("Skipping diagnostic suites (--tier all runs them): "
+                  + ", ".join(b.name for b in skipped))
+        benchmarks = [b for b in benchmarks if b not in skipped]
+
     print(f"Found {len(benchmarks)} benchmark(s):")
     for b in benchmarks:
         print(f"  - {b.name}")
@@ -1116,8 +1172,10 @@ def main():
         )
 
     results = []
+    budget = suite_budget_seconds(machine_info.get("cpu_cores"))
     for benchmark in benchmarks:
         extra_args = _build_extra_benchmark_args(args, benchmark.stem)
+        started = time.monotonic()
         if device is not None:
             result = android_device.run_benchmark(
                 device,
@@ -1137,9 +1195,15 @@ def main():
                 timeout_seconds=args.timeout_seconds,
                 include_reference=args.include_reference,
             )
+        result["wall_seconds"] = round(time.monotonic() - started, 1)
         results.append(result)
         if result["success"]:
-            print(f"  OK {benchmark.name}")
+            print(f"  OK {benchmark.name} ({result['wall_seconds']:.0f} s)")
+            if result["wall_seconds"] > budget:
+                print(f"  OVER BUDGET {benchmark.name}: {result['wall_seconds']:.0f} s "
+                      f"> {budget:.0f} s; slowest cases:")
+                for secs, name in measured_case_seconds(result)[:5]:
+                    print(f"    {secs:7.1f} s  {name}")
         else:
             print(
                 f"  FAIL {benchmark.name}: {result.get('error', 'unknown error')[:200]}"
@@ -1161,6 +1225,11 @@ def main():
     print(f"\nSaved results to: {args.output}")
 
     # Print summary
+    total = sum(r.get("wall_seconds", 0.0) for r in results)
+    print(f"\nWall time: {total / 60:.1f} min; by suite:")
+    for r in sorted(results, key=lambda r: -r.get("wall_seconds", 0.0)):
+        flag = "  over budget" if r.get("wall_seconds", 0.0) > budget else ""
+        print(f"  {r.get('wall_seconds', 0.0):7.0f} s  {r['name']}{flag}")
     successful = sum(1 for r in results if r.get("success"))
     print(f"\nSummary: {successful}/{len(results)} benchmarks succeeded")
 

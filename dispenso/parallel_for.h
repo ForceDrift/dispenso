@@ -106,6 +106,10 @@ struct ParForOptions {
    * loop (unless pool threads have already taken that share by the time it gets to it) and helps
    * until the loop is done.  If this is not desired, pass wait as false, and wait manually outside
    * of the parallel_for on the passed TaskSet.
+   *
+   * @note wait = false is for overlapping the loop with other work, not a speedup by itself: a
+   * waiting loop runs as a fork-join job and is usually faster than the same loop without waiting,
+   * even when several independent loops are chained on one TaskSet and waited on once.
    **/
   bool wait = true;
 

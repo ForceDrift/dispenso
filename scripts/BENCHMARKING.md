@@ -148,6 +148,9 @@ rerun merged in, or a statistic over rounds), and say why.
   (e.g. `-B "pipeline|simple_pool"`)
 - `-f <pattern>` — filter individual test cases within benchmarks
   (passed to `--benchmark_filter`)
+- `--tier release|all` — `release` (the default) runs the published suites;
+  `all` also runs the diagnostic ones (see "Benchmark tiers" below). Suites
+  named with `-B` run whatever their tier
 - `--include-reference` — also run `_reference` benchmarks, which are skipped
   by default (see "Which dispenso benchmarks to publish" below)
 - `--min-time <seconds>` — minimum time per benchmark
@@ -271,9 +274,9 @@ the recommended one. If that benchmark changes, update the map; the generator
 fails rather than publish a chart without dispenso.
 
 Showing more than one dispenso method is worthwhile where it illustrates a
-real choice for users -- kStatic vs kAdaptive chunking in locality, plain vs
-bulk scheduling in the pool benchmarks, blocking vs cascaded parallel_for --
-but not as a matter of course. Every case costs benchmarking time on every
+real choice for users -- kStatic vs kAdaptive chunking in locality and
+cascading_parallel_for, plain vs bulk scheduling in the pool benchmarks -- but
+not as a matter of course. Every case costs benchmarking time on every
 platform and adds clutter to the charts, so a variant that does not teach a
 reader something should not be registered at all, rather than run and hidden.
 
@@ -281,6 +284,29 @@ A benchmark worth keeping for development but not for publication -- a
 deliberately weaker configuration kept to show what the recommended one gains,
 or an alternative under evaluation -- ends its function name in `_reference`
 (`BM_dispenso_static_reference`). The dashboard generator never charts these.
+
+## Benchmark tiers
+
+Every benchmark is in one of three tiers, so a release run stays short enough
+to repeat on all four platforms (under about 30 minutes each):
+
+- **Release**: published on the dashboard. `run_benchmarks.py` runs these by
+  default.
+- **A/B**: `_reference` rows within release suites. `compare_refs.py
+  --all-cases` and `run_benchmarks.py --include-reference` run them, for
+  regression checks and comparing dispenso methods.
+- **Diagnostic**: whole suites that measure dispenso's internals with no peer
+  library to compare against (`once_function`, `pool_allocator`,
+  `small_buffer`; `_SUITE_TIERS` in `run_benchmarks.py`). Run them by hand
+  with `--tier all` or `-B`. Some suites also have diagnostic cases behind a
+  define (`DISPENSO_BENCH_ALL_RWLOCK` in `rw_lock_benchmark`).
+
+Each suite has a wall-time budget: 3 minutes on the 112-thread reference
+machine, scaled up with the core count. `run_benchmarks.py` records each
+suite's wall time in its output (`wall_seconds`), prints them at the end, and
+names the slowest cases of any suite over budget. A suite over budget is a
+prompt to trim cases (a size or thread count that tells nothing new, a variant
+to move to `_reference`), not a failure.
 
 ## Notes
 
