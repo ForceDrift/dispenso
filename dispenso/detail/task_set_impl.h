@@ -37,8 +37,6 @@ class FutureBase;
 template <typename Result>
 class FutureImplBase;
 
-class LimitGatedScheduler;
-
 struct SchedulePlacedWrapper;
 
 // The calling thread's stack of task sets whose tasks it is running (the innermost is

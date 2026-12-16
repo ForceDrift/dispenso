@@ -861,7 +861,6 @@ class ConcurrentTaskSet : public TaskSetBase {
   template <typename Result>
   friend class detail::FutureImplBase;
 
-  friend class detail::LimitGatedScheduler;
   friend class detail::ExecutorBase;
 
   // Whether the calling pool thread's deque holds tasks of this set that other threads could
