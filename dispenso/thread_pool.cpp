@@ -27,10 +27,6 @@
 #include <unistd.h>
 #endif // __linux__
 
-#if defined DISPENSO_DEBUG
-#include <iostream>
-#endif // DISPENSO_DEBUG
-
 namespace dispenso {
 
 using detail::bindToNode;
@@ -60,9 +56,6 @@ size_t getAdjustedThreadCount(size_t requested) {
     if (envThreads) {
       char* end = nullptr;
       maxT = std::strtoul(envThreads, &end, 10);
-#if defined DISPENSO_DEBUG
-      std::cout << "DISPENSO_MAX_THREADS_PER_POOL = " << maxT << std::endl;
-#endif // DISPENSO_DEBUG
     }
     return maxT;
   }();
@@ -132,9 +125,6 @@ ThreadPool::ThreadPool(size_t n, size_t poolLoadMultiplier)
       fj_(new(fjBlock_.data()) ForkJoinState()),
       rings_(std::max(getAdjustedThreadCount(n), size_t{1}), getAdjustedThreadCount(n)) {
   detail::registerFineSchedulerQuanta();
-#if defined DISPENSO_DEBUG
-  assert(poolLoadMultiplier > 0);
-#endif // DISPENSO_DEBUG
 
   size_t adjustedN = static_cast<size_t>(numThreads_);
   strandCheckThreads_.store(numThreads_.load(std::memory_order_relaxed), std::memory_order_relaxed);
@@ -433,10 +423,6 @@ void ThreadPool::threadLoop(PerThreadData& data, int32_t ringIndex) {
 }
 
 ThreadPool::~ThreadPool() {
-#if defined DISPENSO_DEBUG
-  assert(outstandingTaskSets_.load(std::memory_order_acquire) == 0);
-#endif // DISPENSO_DEBUG
-
   // Strictly speaking, it is unnecessary to lock this in the destructor; however, it could be a
   // useful diagnostic to learn that the mutex is already locked when we reach this point.
   std::unique_lock<std::mutex> lk(threadsMutex_, std::try_to_lock);

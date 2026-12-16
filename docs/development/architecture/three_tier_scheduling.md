@@ -54,8 +54,9 @@ uses the central queue via `scheduleBulkEnqueue`.
 
 ### Wake integration
 
-After distribution, `wakeRange(count)` wakes exactly the threads whose
-rings received work, avoiding spurious wakes on empty rings.
+After distribution, `cascadeWakeSeed(count)` wakes the groups whose rings
+received work: the producer wakes one seed group, and the first tasks it
+woke wake the other groups before running their own work.
 
 ## Tier 2: Central Queue
 

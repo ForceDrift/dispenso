@@ -1,5 +1,15 @@
 Unreleased
 
+### Compatibility
+* Five undocumented macros are gone, and defining them now has no effect:
+  * `DISPENSO_DEBUG` enabled a few internal asserts and a print.
+  * `DISPENSO_PAR_FOR_ADAPT=0` turned off the fork-join path of `kAdaptive` loops.
+  * `DISPENSO_DISABLE_CASCADE_WAKERANGE` turned off the cascade that bulk schedules use to wake pool threads.
+  * `DISPENSO_MAX_GROUP_SIZE` set `kDefaultMaxGroupSize`, which is now always 16. `CpuSet::buildThreadGroups()` still takes the maximum as a parameter.
+  * `DISPENSO_WAKE_BACKSTOP_US` set the longest a sleeping pool thread waits before checking for missed work.
+
+  The first three were experiment leftovers. The last two had one value that suits every platform. `docs/building.md` lists the macros that are supported, and the tuning knobs that may change in any release.
+
 ### New features
 * `dispenso::currentTaskCanceled()` and `dispenso::cancelCurrentTaskSet()` (`task_set.h`): from inside a task, whether the task set it runs in has been canceled, and cancel that set. They are the cooperative-cancellation uses of `parentTaskSet()` without its `TaskSetBase*` (TBB: `tbb::is_current_task_group_canceling()` and `task_group::cancel()`).
 * `ThreadPool::setIdleMode(IdleMode)` chooses what a pool's threads do when they run out of work: `IdleMode::kSleep` (the default: spin briefly, then sleep until woken) or `IdleMode::kSpin` (never sleep), for latency-critical work on dedicated cores. It takes effect at once, from any thread, without restarting the pool's threads; `idleMode()` reads it. A new benchmark, `beam_chase_benchmark`, renders each band of a frame just before a simulated display scans it out: on 28 cores of a Xeon, at 60 Hz the default mode missed 6-22% of frames and `kSpin` at most 0.2%, and at 240 Hz with 8 or more threads 13-22% against at most 0.1%, with `kSpin` using every core all the time (at 120 Hz the two were level).

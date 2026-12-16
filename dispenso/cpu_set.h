@@ -59,16 +59,6 @@
 // the kernel reports no cache levels, cache group queries return empty and
 // buildThreadGroups() falls back to contiguous chunking.
 
-/**
- * @brief Compile-time override for the default maximum threads per scheduling group.
- *
- * Define DISPENSO_MAX_GROUP_SIZE before including this header (or via -D) to change
- * the default. This only affects the default; ThreadPool can override at construction.
- */
-#ifndef DISPENSO_MAX_GROUP_SIZE
-#define DISPENSO_MAX_GROUP_SIZE 16
-#endif
-
 namespace dispenso {
 
 namespace detail {
@@ -92,11 +82,9 @@ using CpuSetNative = ::cpu_set_t;
  * a good balance between wake granularity and scheduling overhead across
  * architectures. See docs/development/architecture/three_tier_scheduling.md for rationale.
  *
- * This is a runtime default, not a compile-time constraint. ThreadPool accepts
- * maxGroupSize as a constructor parameter. Override at compile time via
- * DISPENSO_MAX_GROUP_SIZE.
+ * This is a default, not a constraint: buildThreadGroups() takes the maximum as a parameter.
  */
-constexpr int32_t kDefaultMaxGroupSize = DISPENSO_MAX_GROUP_SIZE;
+constexpr int32_t kDefaultMaxGroupSize = 16;
 
 /**
  * @brief Describes a group of CPUs that share a cache level.
@@ -401,7 +389,7 @@ class CpuSet {
    * On systems without cache topology detection (macOS, Windows currently),
    * falls back to contiguous chunking of all online CPUs.
    *
-   * @param maxGroupSize Maximum CPUs per group. Defaults to DISPENSO_MAX_GROUP_SIZE.
+   * @param maxGroupSize Maximum CPUs per group. Defaults to kDefaultMaxGroupSize.
    *                     Clamped to at least the largest L2 atom size (e.g. 8 on
    *                     Power10 with SMT8) to avoid splitting SMT siblings.
    * @return Vector of ThreadGroups, sorted by first CPU ID in each group.
@@ -450,7 +438,7 @@ class CpuSet {
  * @brief A scheduling group of CPUs for fork-join thread pool assignment.
  *
  * Thread groups are the fundamental scheduling and wake unit. Each group:
- * - Contains at most DISPENSO_MAX_GROUP_SIZE threads (configurable)
+ * - Contains at most kDefaultMaxGroupSize threads by default
  * - Is L3-coherent (all CPUs share an L3 cache)
  * - Never splits an L2 cache group (SMT siblings stay together)
  * - Stays within L3 cache boundaries when possible

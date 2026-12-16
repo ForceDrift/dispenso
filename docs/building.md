@@ -162,6 +162,28 @@ hand-rolled builds do.
 
 The sanitizer options are mutually exclusive. The `asan` and `tsan` presets set them for you.
 
+### Preprocessor definitions
+
+These macros can also be defined directly. The CMake options above define some of them for you.
+
+**Supported.** These stay through 2.x.
+
+| Macro | Effect |
+| --- | --- |
+| `DISPENSO_SHARED_LIB` | Use dispenso as a shared library (see Linkage above) |
+| `DISPENSO_NO_REGION_ISOLATION`, `DISPENSO_ISOLATION_BYTES`, `DISPENSO_ISOLATION_CACHE_BYTES` | See the options above. The first two change type layouts, so define them the same way everywhere. |
+| `DISPENSO_PORTABLE_NOTIFIERS` | See the options above |
+| `DISPENSO_NO_SMALL_BUFFER_ALLOCATOR` | Allocate small task buffers with aligned `malloc` instead of dispenso's per-thread pools (for memory checkers, or allocators that do their own pooling) |
+| `DISPENSO_NO_DEPRECATION_WARNINGS` | Silence warnings for deprecated dispenso APIs |
+| `DISPENSO_POOL_NUMA_SPREAD=0` | Leave the placement of pool threads on multi-node Linux machines to the OS |
+| `DISPENSO_BUFFER_CACHE_BYTES` | Library build only: bytes per NUMA node that `ConcurrentVector`'s large-bucket cache may keep (default: a share of available memory; `0` turns it off) |
+
+**Tuning.** These are for experiments and may change or disappear in any release: `DISPENSO_TUNE_*` (see `docs/development/architecture/wake_tuning.md`) and `DISPENSO_GRAPH_DEPENDENTS_INLINE_SIZE`.
+
+Other `DISPENSO_*` macros are internal: platform detection, export attributes, and test switches. Don't set them.
+
+The environment variable `DISPENSO_MAX_THREADS_PER_POOL` caps every pool's thread count at run time.
+
 ## Installing
 
 Once built, install by building the "install" target:

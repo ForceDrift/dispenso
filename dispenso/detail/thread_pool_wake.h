@@ -128,7 +128,7 @@ struct DISPENSO_INTERFERENCE_ALIGNED WaiterBlock {
 //
 // Thread safety:
 //  - enterSleep / exitSleep: called only by the owning thread
-//  - claimAndWakeOne / wakeRange / cascadeWakeSeed / wakeAll: safe from any
+//  - claimAndWakeOne / cascadeWakeSeed / wakeAll: safe from any
 //    thread
 //  - cascadeWake: called only from cascade-host lambdas (one per cascade slot
 //    per dispatch)
@@ -217,14 +217,6 @@ class PoolWakeState {
   // its first group, then the other nodes, so light work keeps landing on the
   // same few threads near the waker while the rest stay asleep.
   DISPENSO_DLL_ACCESS int32_t claimAndWakeOne();
-
-  // Wake threads in range [0, count) that are sleeping. Serial fork-join wake:
-  // for each affected group, bumps the epoch and issues a futex syscall iff
-  // sleepers exist in that group. O(numGroups) syscalls in the worst case;
-  // superseded by cascadeWakeSeed for the default scheduleBulkToRings path.
-  // Kept as a fallback when cascade is disabled at compile time
-  // (-DDISPENSO_DISABLE_CASCADE_WAKERANGE).
-  DISPENSO_DLL_ACCESS void wakeRange(int32_t count);
 
   // Wake all sleeping threads. Used during shutdown.
   DISPENSO_DLL_ACCESS void wakeAll();

@@ -85,15 +85,15 @@ class FutureImplBase;
 // races (e.g., a thread entering sleep between wakeAll's epoch bump and its
 // own enterSleep). Uniform across all platforms — the wake system handles
 // normal-path latency; this is purely a safety net.
-#if !defined(DISPENSO_WAKE_BACKSTOP_US)
-#define DISPENSO_WAKE_BACKSTOP_US 100000
-#endif
+namespace detail {
+constexpr uint32_t kWakeBackstopUs = 100000;
+} // namespace detail
 
 DISPENSO_DEPRECATED("Poll mode is gone; see ThreadPool::setIdleMode. Removed in 2.0.")
 constexpr bool kDefaultWakeupEnable = true;
 
 DISPENSO_DEPRECATED("Poll mode is gone; see ThreadPool::setIdleMode. Removed in 2.0.")
-constexpr uint32_t kDefaultSleepLenUs = DISPENSO_WAKE_BACKSTOP_US;
+constexpr uint32_t kDefaultSleepLenUs = detail::kWakeBackstopUs;
 
 /**
  * What a ThreadPool's threads do when they run out of work.
@@ -185,7 +185,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   void setSignalingWake(
       bool enable,
       const std::chrono::duration<Rep, Period>& sleepDuration =
-          std::chrono::microseconds(DISPENSO_WAKE_BACKSTOP_US)) {
+          std::chrono::microseconds(detail::kWakeBackstopUs)) {
     (void)enable;
     setIdleMode(sleepDuration.count() == 0 ? IdleMode::kSpin : IdleMode::kSleep);
   }
@@ -695,7 +695,7 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   alignas(kDestructiveInterferenceSize) std::atomic<IdleMode> idleMode_{IdleMode::kSleep};
   // How long a sleeping thread waits before looking again unwoken: a backstop against a lost wake,
   // not the mechanism. Tests lengthen it (ForkJoinAccess::setWakeBackstop) so a lost wake shows.
-  std::atomic<uint32_t> wakeBackstopUs_{DISPENSO_WAKE_BACKSTOP_US};
+  std::atomic<uint32_t> wakeBackstopUs_{detail::kWakeBackstopUs};
 
   // Wake infrastructure: per-group EpochWaiters and sleep masks, cascade table.
   // Atomic pointer — schedule paths load with relaxed ordering.
@@ -738,10 +738,6 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
   // Updated at burst boundaries (not per-task), so contention is low.
   // Used by schedule paths to skip wake calls when spinners exist.
   alignas(kDestructiveInterferenceSize) std::atomic<int32_t> numNotWorking_{0};
-
-#if defined DISPENSO_DEBUG
-  alignas(kDestructiveInterferenceSize) std::atomic<ssize_t> outstandingTaskSets_{0};
-#endif // DISPENSO_DEBUG
 
   friend class ConcurrentTaskSet;
   friend class TaskSet;
@@ -1181,7 +1177,6 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsFastPath(
     Generator&& gen,
     moodycamel::ProducerToken* fallbackToken,
     size_t& done) {
-#if !defined(DISPENSO_DISABLE_CASCADE_WAKERANGE)
   // Pattern C cascade: wrap each cascade-host thread's task in a lambda
   // that wakes its target group BEFORE running user work. Producer issues
   // one wake-all on the seed group; the woken threads cascade in parallel
@@ -1208,15 +1203,6 @@ DISPENSO_INLINE void ThreadPool::scheduleBulkToRingsFastPath(
     }
     ++done;
   }
-#else
-  for (size_t ring = 0; ring < count && ring < ringCount; ++ring) {
-    OnceFunction task = gen(ring);
-    if (!rings_[ring].try_push(std::move(task))) {
-      enqueueToCentralQueue(std::move(task), fallbackToken);
-    }
-    ++done;
-  }
-#endif
 }
 
 template <typename Generator>
@@ -1312,11 +1298,7 @@ inline void ThreadPool::wakeForRingBulk(size_t count) {
   }
   auto* ws = detail::consumeLoad(wakeState_);
   if (ws) {
-#if !defined(DISPENSO_DISABLE_CASCADE_WAKERANGE)
     ws->cascadeWakeSeed(static_cast<int32_t>(count));
-#else
-    ws->wakeRange(static_cast<int32_t>(count));
-#endif
   }
 }
 

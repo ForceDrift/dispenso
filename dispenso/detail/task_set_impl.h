@@ -217,10 +217,6 @@ class TaskSetBase {
         taskSetLoadFactor_(stealingLoadMultiplier * p.numThreads()),
         cost_(cost),
         ownsCounters_(inlineCounters == nullptr) {
-#if defined DISPENSO_DEBUG
-    assert(stealingLoadMultiplier > 0);
-    pool_.outstandingTaskSets_.fetch_add(1, std::memory_order_acquire);
-#endif
 
     parent_ =
         (registerForParentCancel == ParentCascadeCancel::kOn) ? detail::currentTaskSet() : nullptr;
@@ -280,10 +276,6 @@ class TaskSetBase {
 #endif
 
   ~TaskSetBase() {
-#if defined DISPENSO_DEBUG
-    pool_.outstandingTaskSets_.fetch_sub(1, std::memory_order_release);
-#endif
-
     if (parent_) {
       parent_->unregisterChild(this);
     }

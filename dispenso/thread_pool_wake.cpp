@@ -56,46 +56,6 @@ PoolWakeState::PoolWakeState(int32_t numThreads, int32_t branchFactor)
 
 PoolWakeState::~PoolWakeState() = default;
 
-void PoolWakeState::wakeRange(int32_t count) {
-  if (count <= 0) {
-    return;
-  }
-  // For each group in [0, count), bump the group's epoch so spinning
-  // workers won't park, and additionally issue a futex syscall only if
-  // some thread in the group is actually sleeping. The epoch bump alone
-  // costs one relaxed atomic; the futex syscall costs ~1us. Skipping
-  // the syscall when sleepMask == 0 (entire group spinning) cuts the
-  // warm-pool wake cost by ~100x.
-  //
-  // Correctness: a spinning worker that hasn't yet looped back to the
-  // top of its scheduler loop will pick up the scheduled task on its
-  // next iteration of tryFindAndExecuteWork. If a worker later transitions
-  // into waitOnThread(epoch), the bumped epoch causes wait to return
-  // immediately without sleeping.
-  int32_t lastGroup = (count - 1) / kGroupSize;
-  for (int32_t g = 0; g <= lastGroup && g < numGroups_; ++g) {
-    uint64_t mask = groupStates_[static_cast<size_t>(g)].sleepMask();
-    if (g == lastGroup) {
-      int32_t bitsInLastGroup = count - g * kGroupSize;
-      if (bitsInLastGroup < 64) {
-        mask &= (uint64_t{1} << bitsInLastGroup) - 1;
-      }
-    }
-    auto& waiter = waiterFor(g * kGroupSize);
-    if (mask == 0) {
-      // All workers in this group are spinning — epoch bump prevents
-      // them from parking on their next waitOnThread without paying
-      // for a syscall.
-      waiter.bump();
-    } else {
-      // At least one worker is parked — need a real wake. Wake just
-      // the parked ones (bumpAndWakeN counts).
-      int32_t numSleepers = detail::countSetBits(mask);
-      waiter.bumpAndWakeN(numSleepers, kGroupSize);
-    }
-  }
-}
-
 int32_t PoolWakeState::claimAndWakeOne() {
   if (totalSleeping_.load(std::memory_order_relaxed) <= 0) {
     return -1;
@@ -175,8 +135,8 @@ bool PoolWakeState::cascadeWakeSeed(int32_t count) {
 
   // Pool-wide fast path: no sleepers anywhere. Just bump every affected
   // group's epoch (so any racing parker sees the bump and skips sleep) and
-  // return. Zero syscalls, ~N atomic stores. This matches the warm-pool
-  // path of the original wakeRange.
+  // return. Zero syscalls, ~N atomic stores. This was the warm-pool path of the
+  // serial wake this replaced.
   if (totalSleeping_.load(std::memory_order_relaxed) == 0) {
     for (int32_t g = 0; g <= lastGroup; ++g) {
       waiterFor(g * kGroupSize).bump();

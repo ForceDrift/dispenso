@@ -201,25 +201,6 @@ TEST(PoolWakeState, ClaimAndWakeOneNoDuplicate) {
   EXPECT_EQ(second, -1);
 }
 
-TEST(PoolWakeState, WakeRangeWakesInRange) {
-  PoolWakeState state(32); // groups of 8: group 0 is 0..7, group 2 is 16..23
-
-  state.enterSleep(0); // group 0
-  state.enterSleep(16); // group 2
-
-  uint32_t eGroup0 = state.waiterFor(0).current();
-  uint32_t eGroup1 = state.waiterFor(16).current();
-
-  // wakeRange(8) covers group 0 only. Wakes are group-granular: the in-range
-  // group's epoch is bumped (parked workers return from waitFor and re-check);
-  // out-of-range groups are untouched. Sleep bits are cleared by each woken
-  // worker in exitSleep(), not by the waker, so we assert on epochs here.
-  state.wakeRange(8);
-
-  EXPECT_NE(state.waiterFor(0).current(), eGroup0); // group 0 woken
-  EXPECT_EQ(state.waiterFor(16).current(), eGroup1); // group 2 untouched
-}
-
 // =============================================================================
 // Cascade Wake Tests
 // =============================================================================

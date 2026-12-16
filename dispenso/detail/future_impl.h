@@ -715,13 +715,7 @@ class FutureBase {
   FutureImplBase<RetResult>*
   thenImpl(F&& f, ConcurrentTaskSet& sched, std::launch asyncPolicy, std::launch deferredPolicy);
 
-#if defined DISPENSO_DEBUG
-  void assertValid() const {
-    assert(valid());
-  }
-#else
   void assertValid() const {}
-#endif // DISPENSO_DEBUG
 
   mutable FutureImplBase<Result>* impl_;
 };

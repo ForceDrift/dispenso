@@ -85,11 +85,6 @@ class OnceFunction {
 
   OnceFunction& operator=(OnceFunction&& other) noexcept {
     if (this != &other) {
-#if defined DISPENSO_DEBUG
-      assert(
-          ops_->invoke == nullptr &&
-          "OnceFunction must be invoked or cleanupNotRun() before reassignment");
-#endif // DISPENSO_DEBUG
       moveFrom(other);
     }
     return *this;
@@ -101,9 +96,6 @@ class OnceFunction {
    * Like operator(), this must be called at most once, and the OnceFunction must not be used after.
    **/
   void cleanupNotRun() {
-#if defined DISPENSO_DEBUG
-    assert(ops_->invoke != nullptr && "Must not cleanup an invalid OnceFunction!");
-#endif
     consumeOps()->invoke(buf_, false);
   }
 
@@ -112,9 +104,6 @@ class OnceFunction {
    * in a leak, while more will invoke on an invalid object.
    **/
   void operator()() const {
-#if defined DISPENSO_DEBUG
-    assert(ops_->invoke != nullptr && "Must not use OnceFunction more than once!");
-#endif // DISPENSO_DEBUG
     consumeOps()->invoke(buf_, true);
   }
 

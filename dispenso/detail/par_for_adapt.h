@@ -61,10 +61,6 @@
 #include <dispenso/platform.h>
 #include <dispenso/thread_pool.h>
 
-#if !defined(DISPENSO_PAR_FOR_ADAPT)
-#define DISPENSO_PAR_FOR_ADAPT 1
-#endif // DISPENSO_PAR_FOR_ADAPT
-
 namespace dispenso {
 namespace detail {
 
