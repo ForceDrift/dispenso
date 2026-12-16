@@ -54,7 +54,7 @@ class ThreadPool;
 namespace detail {
 
 struct WsJob;
-// TaskSet's pool-wide work-stealing job (ThreadPool::sharedWsJob): helpers in task_set.cpp.
+// TaskSet's pool-wide work-stealing job (ThreadPool::sharedWsJob): helpers in ws_job.cpp.
 // The calling thread's deque position in the shared job (INT64_MAX off the pool: nothing to pop).
 DISPENSO_DLL_ACCESS int64_t wsBottom(ThreadPool& pool, WsJob* ws);
 // Runs what this thread pushed onto its deque since position `mark` (wsBottom when a task
