@@ -60,8 +60,8 @@ extern DISPENSO_THREAD_LOCAL ThreadState g_threadState;
 
 #if defined(DISPENSO_SHARED_LIB) && !defined(_WIN32) && DISPENSO_HAS_INITIAL_EXEC_TLS
 // In an ELF shared library the block, a dynamic-TLS variable, costs a __tls_get_addr call per
-// access; it is too large for the static TLS left to dlopen()ed libraries, so the library reaches
-// it through one initial-exec pointer slot instead, set on the thread's first access.
+// access; where initial-exec is allowed, the library reaches it through one initial-exec pointer
+// slot instead, set on the thread's first access.
 DISPENSO_INLINE ThreadState& threadState() {
   ThreadState* s = ModuleSlot<ThreadState>::get();
   if (DISPENSO_EXPECT(s == nullptr, false)) {

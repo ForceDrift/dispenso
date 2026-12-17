@@ -59,9 +59,11 @@ endmacro()
 file(GLOB TEST_FILES CONFIGURE_DEPENDS "*test.cpp")
 
 # shared_pool_test checks that two separate shared libraries see the same globalThreadPool(),
-# which only holds when dispenso itself is a shared library; it is registered below.
+# which only holds when dispenso itself is a shared library; dlopen_test must not link dispenso.
+# Both are registered below.
 LIST(REMOVE_ITEM TEST_FILES
-  ${CMAKE_CURRENT_SOURCE_DIR}/shared_pool_test.cpp)
+  ${CMAKE_CURRENT_SOURCE_DIR}/shared_pool_test.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/dlopen_test.cpp)
 
 # Filter out these tests specifically because they are inherently flaky because they rely on OS behaviors that are not
 # guaranteed, and only really useful for manual runs when making changes to the related functionality.  Note that
@@ -109,6 +111,29 @@ if(DISPENSO_SHARED_LIB)
   endforeach()
   package_add_test(shared_pool_test unittest ${CMAKE_CURRENT_SOURCE_DIR}/shared_pool_test.cpp)
   target_link_libraries(shared_pool_test shared_pool_A shared_pool_B)
+
+  if(NOT WIN32)
+    # dlopen_test loads a module that uses dispenso from an executable that links neither, as a
+    # plugin or a Python extension is loaded.
+    add_library(dlopen_module MODULE dlopen_module.cpp)
+    target_link_libraries(dlopen_module PRIVATE dispenso)
+    set_target_properties(dlopen_module PROPERTIES FOLDER tests)
+    add_executable(dlopen_test dlopen_test.cpp)
+    target_compile_definitions(dlopen_test PRIVATE
+      DISPENSO_DLOPEN_MODULE="$<TARGET_FILE:dlopen_module>")
+    target_link_libraries(dlopen_test gmock_main ${CMAKE_DL_LIBS})
+    add_dependencies(dlopen_test dlopen_module)
+    gtest_discover_tests(dlopen_test LABELS unittest DISCOVERY_MODE PRE_TEST)
+    set_target_properties(dlopen_test PROPERTIES FOLDER tests)
+    # The warnings package_add_test gives the other tests (see there); fatal under DISPENSO_WERROR.
+    foreach(TARGET_NAME dlopen_module dlopen_test)
+      target_compile_options(${TARGET_NAME} PRIVATE
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow -Wno-maybe-uninitialized>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -pedantic -Wconversion -Wno-sign-conversion>
+        $<$<AND:$<BOOL:${DISPENSO_WERROR}>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Werror>
+        )
+    endforeach()
+  endif()
 endif()
 
 SET(FLAKY_TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/priority_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/timed_task_test.cpp ${CMAKE_CURRENT_SOURCE_DIR}/timing_test.cpp)
