@@ -857,7 +857,7 @@ TEST(TimedTaskTest, MoveAssignCancelsTheReplacedTask) {
 }
 
 // Detaching belongs to the task: it carries over when the handle is moved, and the moved-into
-// handle's own (undetached) task is still cancelled when replaced.
+// handle's own (undetached) task is still canceled when replaced.
 TEST(TimedTaskTest, DetachSurvivesMoves) {
   dispenso::ThreadPool pool(1);
   dispenso::TimedTaskScheduler scheduler;
@@ -888,7 +888,7 @@ TEST(TimedTaskTest, DetachSurvivesMoves) {
   EXPECT_FALSE(replacedRan.load());
 }
 
-// A callback may replace its own handle (cancelling itself): the assignment must not wait for the
+// A callback may replace its own handle (canceling itself): the assignment must not wait for the
 // callback it is called from.
 TEST(TimedTaskTest, CallbackReplacesItsOwnHandle) {
   dispenso::ThreadPool pool(1);

@@ -17,6 +17,19 @@
 #include <new>
 
 namespace dispenso {
+/**
+ * Whether a task set created inside a task of another set is canceled when that set is.
+ *
+ * With kOn, the new set registers with the set of the task running on the calling thread (the
+ * one currentTaskCanceled() reports), and canceling that set cancels the new one too.
+ *
+ * @note A task that schedule() runs inline on the calling thread (rather than queuing it) runs as
+ * part of whatever that thread was running. A set created inside such a task registers with the
+ * enclosing task's set, if any, not with the set the task was scheduled on. Canceling the
+ * enclosing set still reaches it, but canceling the set the task was scheduled on does not.
+ * Sets inline a task when the pool is overloaded, so code that relies on cascading through every
+ * level should not assume each task runs queued.
+ **/
 enum class ParentCascadeCancel { kOff, kOn };
 
 /**
@@ -214,7 +227,7 @@ class TaskSet : public TaskSetBase {
    *
    * @return <code>true</code> if all currently scheduled functors have been completed prior to
    * returning, and <code>false</code> otherwise.  This includes returning false if the TaskSet was
-   * cancelled.
+   * canceled.
    **/
   DISPENSO_DLL_ACCESS bool tryWait(size_t maxToExecute);
 
@@ -611,7 +624,7 @@ class ConcurrentTaskSet : public TaskSetBase {
    * @param maxToExecute The maximum number of tasks to proactively execute on the current thread.
    *
    * @return <code>true</code> if all currently scheduled functors have been completed prior to
-   * returning, and <code>false</code> otherwise (including cancelled cases).
+   * returning, and <code>false</code> otherwise (including canceled cases).
    **/
   DISPENSO_DLL_ACCESS bool tryWait(size_t maxToExecute);
 
@@ -917,7 +930,8 @@ inline void cancelCurrentTaskSet() {
 
 /**
  * Get access to the parent task set that scheduled the currently running code. nullptr if called
- * outside the context of a (Concurrent)TaskSet schedule.
+ * outside the context of a (Concurrent)TaskSet schedule. The note on currentTaskCanceled() about
+ * tasks run inline applies.
  *
  * @deprecated Use currentTaskCanceled() and cancelCurrentTaskSet(), or pass the set to the task.
  * It returns TaskSetBase, an implementation type; 2.0 makes it internal.

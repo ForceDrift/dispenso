@@ -104,9 +104,51 @@ struct ConcurrentObjectArena {
   }
 
   /**
-   * Copy constructor
+   * Copy constructor. Not safe while another thread calls grow_by() on <code>other</code>.
+   *
+   * @deprecated Copying is removed in 2.0: it has no internal users and compiles only for
+   * trivially copyable T. Moving and swap() stay.
    **/
+  DISPENSO_DEPRECATED("ConcurrentObjectArena copying is removed in 2.0; move or swap instead.")
   ConcurrentObjectArena(const ConcurrentObjectArena<T, Index, alignment>& other)
+      : ConcurrentObjectArena(CopyTag{}, other) {}
+
+  /**
+   * Move constructor
+   **/
+  ConcurrentObjectArena(ConcurrentObjectArena<T, Index, alignment>&& other) noexcept
+      : kLog2BuffSize(0),
+        kBufferSize(0),
+        kMask(0),
+        pos_(0),
+        allocatedSize_(0),
+        buffers_(nullptr),
+        buffersSize_(0),
+        buffersPos_(0) {
+    swap(*this, other);
+  }
+
+  ~ConcurrentObjectArena() {
+    release();
+  }
+
+  /**
+   * Copy assignment operator.  This is not concurrency safe.
+   *
+   * @deprecated Copying is removed in 2.0; see the copy constructor.
+   **/
+  DISPENSO_DEPRECATED("ConcurrentObjectArena copying is removed in 2.0; move or swap instead.")
+  ConcurrentObjectArena<T, Index, alignment>& operator=(
+      ConcurrentObjectArena<T, Index, alignment> const& other) {
+    ConcurrentObjectArena<T, Index, alignment> copy(CopyTag{}, other);
+    swap(*this, copy);
+    return *this;
+  }
+
+ private:
+  struct CopyTag {};
+
+  ConcurrentObjectArena(CopyTag, const ConcurrentObjectArena<T, Index, alignment>& other)
       : kLog2BuffSize(other.kLog2BuffSize),
         kBufferSize(other.kBufferSize),
         kMask(other.kMask),
@@ -130,35 +172,7 @@ struct ConcurrentObjectArena {
     buffers_.store(newBuffers, std::memory_order_release);
   }
 
-  /**
-   * Move constructor
-   **/
-  ConcurrentObjectArena(ConcurrentObjectArena<T, Index, alignment>&& other) noexcept
-      : kLog2BuffSize(0),
-        kBufferSize(0),
-        kMask(0),
-        pos_(0),
-        allocatedSize_(0),
-        buffers_(nullptr),
-        buffersSize_(0),
-        buffersPos_(0) {
-    swap(*this, other);
-  }
-
-  ~ConcurrentObjectArena() {
-    release();
-  }
-
-  /**
-   * Copy assignment operator.  This is not concurrency safe.
-   **/
-  ConcurrentObjectArena<T, Index, alignment>& operator=(
-      ConcurrentObjectArena<T, Index, alignment> const& other) {
-    ConcurrentObjectArena<T, Index, alignment> copy(other);
-    swap(*this, copy);
-    return *this;
-  }
-
+ public:
   /**
    * Move assignment operator.  This is not concurrency safe.
    **/

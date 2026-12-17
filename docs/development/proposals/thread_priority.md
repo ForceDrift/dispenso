@@ -84,7 +84,7 @@ What people use thread priority for, what each needs, and what this design gives
 | Precise timers: frame pacing, sensor polling, 1 kHz control loops | Wake on time on a loaded machine | `TimedTaskScheduler` at `kHigh`, or real-time with its tick as the period |
 | Games and interactive applications: frame work urgent; asset streaming, decompression, shader compilation in the background | Two pools at different levels; the frame never waits on background work; background work on efficiency cores on Apple silicon and phones | A pool level per pool, and the rule for waits (see Waits) |
 | Servers: request handling normal or high; compaction, garbage collection, logging, metrics in the background | Background levels without privilege; inside containers the cgroup's CPU weight is the real control | `kBackground` and `kLow` (no privilege anywhere); `kHigh` is refused on most Linux machines and says so |
-| Desktop and battery-limited devices (indexing, thumbnails, sync; phones, VR headsets) | Less CPU share, efficiency cores, lower clocks, throttled I/O | `kBackground` with `kLowerIo`: that is what it maps to on macOS and Windows, by design |
+| Desktop and battery-limited devices (indexing, thumbnails, sync; phones, VR headsets) | Less CPU share, efficiency cores, lower clocks, throttled I/O | `kBackground` with `IoPriority::kLowest`: that is what it maps to on macOS and Windows, by design |
 | Batch work on a shared machine | The whole pool at low | A pool at `kLow` or `kBackground` |
 | Watchdogs and heartbeats | Run even when the machine is saturated | `kHigh` on a dedicated thread |
 | Low-latency networking and trading | Busy-polling threads on isolated cores, FIFO at a chosen priority | Mostly affinity (`CpuSet`); `RealtimeParams::fifoPriority` for the rest, or the thread hooks |
@@ -120,25 +120,25 @@ What people use thread priority for, what each needs, and what this design gives
 ### Levels
 
 ```cpp
-enum class ThreadLevel { kBackground, kLow, kNormal, kHigh };  // name open; not ThreadPriority
+enum class CpuPriority { kBackground, kLow, kNormal, kHigh };  // not ThreadPriority (see below)
 
-enum PriorityFlags : uint32_t { kNone = 0, kLowerIo = 1 };  // kLowerIo: I/O at the lowest class too
+enum class IoPriority { kDefault, kLowest };  // kLowest: I/O at the lowest class too
 
 struct PriorityResult {
-  ThreadLevel applied;   // the level the thread is at now
+  CpuPriority applied;   // the level the thread is at now
   enum Reason { kOk, kNoPermission, kUnsupported } reason;  // why applied != requested
   int osError;           // errno or GetLastError() when reason != kOk, else 0
   explicit operator bool() const { return reason == kOk; }
 };
 
-PriorityResult setThreadLevel(ThreadLevel level, PriorityFlags flags = kNone);  // caller only
+PriorityResult setCpuPriority(CpuPriority level, IoPriority io = IoPriority::kDefault);  // caller only
 
-struct ThreadLevelState {
-  ThreadLevel level;
+struct CpuPriorityState {
+  CpuPriority level;
   bool other;  // set outside dispenso to something no level matches (nice -5, SCHED_BATCH, a QoS
                // class from GCD); level is then the nearest
 };
-ThreadLevelState threadLevel();  // read from the OS where it can be read, else the last result
+CpuPriorityState cpuPriority();  // read from the OS where it can be read, else the last result
 ```
 
 | | Linux | macOS | Windows | FreeBSD |
@@ -147,17 +147,22 @@ ThreadLevelState threadLevel();  // read from the OS where it can be read, else 
 | `kLow` | nice 10 | QoS utility | `BELOW_NORMAL` | nice 10 |
 | `kNormal` | `SCHED_OTHER`, nice 0 | QoS default | `NORMAL` | nice 0 |
 | `kHigh` | nice -10 if permitted, else `kNoPermission` | QoS user-interactive | `HIGHEST` (thread only) | nice -10 if permitted |
-| with `kLowerIo` | `ioprio_set` idle class for the thread | inherent in QoS background and utility | `THREAD_MODE_BACKGROUND_BEGIN` | not supported |
+| with `IoPriority::kLowest` | `ioprio_set` idle class for the thread | inherent in QoS background and utility | `THREAD_MODE_BACKGROUND_BEGIN` | not supported |
 
 A new enum and new function names, rather than `ThreadPriority` with `kRealtime` removed and
 `kBackground` added: reusing the old name would change what existing calls do without a compile
 error (`kHigh` on Windows from a process-wide class change to a thread-only one, and shifted
 values). `ThreadPriority` stays, frozen, with the deprecated functions until 2.0;
-`TimedTaskScheduler` gains a constructor taking `ThreadLevel`.
+`TimedTaskScheduler` gains a constructor taking `CpuPriority`.
 
-Windows background mode (`kLowerIo`) also lowers the thread's memory priority, so its pages are
+Each axis has its own name: `CpuPriority` for CPU share and wake-up latency, `IoPriority` for
+I/O, and `RealtimeScope` (below) for deadlines (named 2026-12-13). The CPU levels are not
+called `ThreadPriority`, so they can't be mistaken for the old enum, and `IoPriority` is its own
+parameter rather than a flag, so an I/O class can join it later without a new overload.
+
+Windows background mode (`IoPriority::kLowest`) also lowers the thread's memory priority, so its pages are
 trimmed first, and its I/O runs at very low priority. A background-mode thread holding a lock or a
-queue slot that a normal thread needs stalls that thread badly, so it is an explicit flag, never
+queue slot that a normal thread needs stalls that thread badly, so it is an explicit choice, never
 the default, and never applied to a pool by dispenso on its own. `THREAD_MODE_BACKGROUND_BEGIN`
 fails when called twice; dispenso tracks it per thread.
 
@@ -172,15 +177,15 @@ Each call is a system call (about 1-5 us; on macOS a QoS change can also move th
 core types). The level dispenso last set is cached per thread, so asking for the level already set
 costs nothing. The cache only knows dispenso's own changes: a native change made through an escape
 hatch (a hook calling `setpriority`, `SCHED_DEADLINE`, an MMCSS registration) makes it stale.
-`threadLevel()` reads the OS and refreshes the cache, and a call (name open) drops it for code that
+`cpuPriority()` reads the OS and refreshes the cache, and a call (name open) drops it for code that
 changes the thread natively; a repeated request is skipped only while the cache is authoritative.
 
 ### Pools
 
 ```cpp
 struct ThreadPoolOptions {  // ThreadPool's constructor options, extended
-  std::optional<ThreadLevel> level;  // unset: threads are left as created, no system calls
-  PriorityFlags flags = kNone;
+  std::optional<CpuPriority> level;  // unset: threads are left as created, no system calls
+  IoPriority io = IoPriority::kDefault;
   // On each pool thread, after its level is applied and before it takes work; `result` is that
   // level's PriorityResult (kOk when no level is set).
   std::function<void(size_t index, NativeThreadId self, const PriorityResult& result)> onThreadStart;
@@ -231,12 +236,12 @@ donation follows a specific dependency (this future, this task set), not a gener
 ### Scopes
 
 ```cpp
-class ScopedThreadLevel {  // restores the native state it changed, where the OS allows
+class ScopedCpuPriority {  // restores the native state it changed, where the OS allows
  public:
-  explicit ScopedThreadLevel(ThreadLevel level, PriorityFlags flags = kNone);
-  ~ScopedThreadLevel();  // restore(), ignoring failure
-  ScopedThreadLevel(const ScopedThreadLevel&) = delete;
-  ScopedThreadLevel& operator=(const ScopedThreadLevel&) = delete;  // and not movable
+  explicit ScopedCpuPriority(CpuPriority level, IoPriority io = IoPriority::kDefault);
+  ~ScopedCpuPriority();  // restore(), ignoring failure
+  ScopedCpuPriority(const ScopedCpuPriority&) = delete;
+  ScopedCpuPriority& operator=(const ScopedCpuPriority&) = delete;  // and not movable
   const PriorityResult& result() const;
   bool willRestore() const;  // false where the OS will not allow the way back (Linux demotion)
   PriorityResult restore();  // early, reporting failure; the destructor then does nothing
@@ -245,7 +250,7 @@ class ScopedThreadLevel {  // restores the native state it changed, where the OS
 
 Mainly for the user's own threads. A scope saves the native state it is about to change (nice value,
 scheduling policy and its parameters, I/O class, QoS class, Windows priority and background mode)
-and restores exactly that, not a `ThreadLevel`: a thread at nice -5, under `SCHED_BATCH` or a GCD
+and restores exactly that, not a `CpuPriority`: a thread at nice -5, under `SCHED_BATCH` or a GCD
 QoS class matches no level, and restoring the nearest level would change it. Scopes are created and
 destroyed on the same thread (Windows requires that for MMCSS teardown, and a scope's state is the
 thread's) and nest last-in, first-out; destroying one out of order is a precondition violation.
@@ -325,7 +330,7 @@ time so that linking dispenso does not require `avrt.lib`.
 ### Library users of priority
 
 - `TimedTaskScheduler`: its thread wants `kHigh` (what `detail::raiseTimerThreadPriority()`
-  approximates today for `kNormal`), and its constructor takes a `ThreadLevel`, best effort. Not
+  approximates today for `kNormal`), and its constructor takes a `CpuPriority`, best effort. Not
   real-time in the first release: the scheduler serves timers with different periods and arbitrary
   deadlines, so there is no single period to reserve; it takes its queue's mutex and can run a
   callback inline, so the thread's priority says little about when each callback finishes. A
@@ -386,7 +391,7 @@ replacement tests them separately:
 1. 1.7: old functions deprecated (`DISPENSO_DEPRECATED`, so from C++17), bugs fixed, behaviour
    otherwise unchanged.
 2. A 1.x release: the thread hooks and worker lifecycle first, then the opt-in per-worker pool
-   level; `setThreadLevel`, `ScopedThreadLevel` and `RealtimeScope` once the scope and real-time
+   level; `setCpuPriority`, `ScopedCpuPriority` and `RealtimeScope` once the scope and real-time
    questions (native restore, accepted backends) are settled. `TimedTaskScheduler` moves to them. The old
    functions stay, deprecated, as they are.
 3. 2.0: old functions and `ThreadPriority` removed.

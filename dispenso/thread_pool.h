@@ -194,6 +194,11 @@ class DISPENSO_INTERFERENCE_ALIGNED ThreadPool {
    * Change the number of threads backing the thread pool.  This is a blocking and potentially
    * slow operation, and repeatedly resizing is discouraged.
    *
+   * Other threads may schedule work on the pool while it resizes. Work in a TaskSet or
+   * ConcurrentTaskSet always runs by the time the set's wait() returns. Work scheduled directly on
+   * the pool (schedule(), not through a set) while the pool is resized to zero threads may run
+   * only at the pool's next resize, the next schedule on it, or its destruction.
+   *
    * @param n The number of threads in use after call completion
    **/
   DISPENSO_DLL_ACCESS void resize(ssize_t n) DISPENSO_NO_THREAD_SAFETY_ANALYSIS {
@@ -897,7 +902,9 @@ struct ForkJoinAccess {
 DISPENSO_DLL_ACCESS ThreadPool& globalThreadPool();
 
 /**
- * Change the number of threads backing the global thread pool.
+ * Change the number of threads backing the global thread pool. Other threads may schedule work on
+ * the pool meanwhile, as for ThreadPool::resize(), which also says when work scheduled directly on
+ * a pool being resized to zero threads runs.
  *
  * @param numThreads The number of threads to back the global thread pool.
  **/

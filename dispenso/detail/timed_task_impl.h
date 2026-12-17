@@ -27,14 +27,14 @@ DISPENSO_DLL_ACCESS RunningTimedTask*& runningTimedTasks();
 
 // A timed task's shared state. The callback (func, which holds the user's functor) is touched by
 // the scheduler thread when it fires the task and by every queued invocation while it runs; state
-// counts the threads inside and says whether the task is cancelled and its callback released.
-// Each such thread enters (counts itself, then backs out if the task is cancelled) and leaves. The
-// callback is destroyed only by whoever moves state from "cancelled, nobody inside" to
+// counts the threads inside and says whether the task is canceled and its callback released.
+// Each such thread enters (counts itself, then backs out if the task is canceled) and leaves. The
+// callback is destroyed only by whoever moves state from "canceled, nobody inside" to
 // "releasing", so no thread is inside it then and none can get in afterwards. An invocation that
 // is queued but has not started holds nothing: a handle destroyed on the pool's only thread does
 // not wait for an invocation that thread would have to run.
 struct TimedTaskImpl {
-  static constexpr uint32_t kCancelled = 1u << 31;
+  static constexpr uint32_t kCanceled = 1u << 31;
   static constexpr uint32_t kReleasing = 1u << 30;
   static constexpr uint32_t kReleased = 1u << 29;
 
@@ -76,38 +76,38 @@ struct TimedTaskImpl {
     };
   }
 
-  // Counts this thread inside the callback; false (and not counted) once the task is cancelled.
+  // Counts this thread inside the callback; false (and not counted) once the task is canceled.
   bool enter() {
-    if (state.fetch_add(1, std::memory_order_acq_rel) & kCancelled) {
+    if (state.fetch_add(1, std::memory_order_acq_rel) & kCanceled) {
       leave();
       return false;
     }
     return true;
   }
 
-  // The last thread out of a cancelled task releases its callback.
+  // The last thread out of a canceled task releases its callback.
   void leave() {
-    if (state.fetch_sub(1, std::memory_order_acq_rel) - 1 == kCancelled) {
+    if (state.fetch_sub(1, std::memory_order_acq_rel) - 1 == kCanceled) {
       tryRelease();
     }
   }
 
   void cancel() {
     timesToRun.store(0, std::memory_order_release);
-    state.fetch_or(kCancelled, std::memory_order_acq_rel);
+    state.fetch_or(kCanceled, std::memory_order_acq_rel);
   }
 
-  // Destroys the callback if the task is cancelled, nobody is inside it, and nobody else has.
+  // Destroys the callback if the task is canceled, nobody is inside it, and nobody else has.
   void tryRelease() {
-    uint32_t expected = kCancelled;
+    uint32_t expected = kCanceled;
     if (state.compare_exchange_strong(
-            expected, kCancelled | kReleasing, std::memory_order_acq_rel)) {
+            expected, kCanceled | kReleasing, std::memory_order_acq_rel)) {
       func = {};
       state.fetch_or(kReleased, std::memory_order_release);
     }
   }
 
-  // Called by the scheduler thread when the task is due: queues an invocation unless cancelled.
+  // Called by the scheduler thread when the task is due: queues an invocation unless canceled.
   // me keeps this alive until we have left (the invocation may run, and drop its reference,
   // before func returns).
   void fire(const std::shared_ptr<TimedTaskImpl>& me) {

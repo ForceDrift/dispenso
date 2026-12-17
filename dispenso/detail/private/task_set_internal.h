@@ -25,7 +25,7 @@ inline bool TaskSetBase::testAndResetException() {
     // captured. Rethrowing null is undefined behaviour -- in practice the MSVC
     // runtime turns it into a std::bad_exception, which is what an earlier
     // version of this code produced and which tells the caller nothing. The
-    // set was cancelled, so report that instead of inventing an exception.
+    // set was canceled, so report that instead of inventing an exception.
     if (exception) {
       std::rethrow_exception(exception);
     }

@@ -1071,7 +1071,7 @@ TEST(TaskSet, NestingDeeperThanParentStack) {
 #pragma warning(pop)
 #endif
 
-// Outside a task there is no current set: nothing reports canceled, and cancelling does nothing.
+// Outside a task there is no current set: nothing reports canceled, and canceling does nothing.
 TEST(TaskSet, CurrentTaskFunctionsOutsideTasks) {
   dispenso::ThreadPool pool(2);
   dispenso::TaskSet tasks(pool);

@@ -15,6 +15,13 @@
 
 #include <gtest/gtest.h>
 
+// Copying a ConcurrentObjectArena is deprecated (removed in 2.0) but still tested until then.
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(disable : 4996)
+#endif
+
 TEST(ConcurrentObjectArena, ParallelGrowBy) {
   constexpr size_t numTasks = 20;
   constexpr size_t numLoops = 100;
